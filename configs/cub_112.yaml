@@ -15,5 +15,3 @@ data:
   img_std: [2.0, 2.0, 2.0]
   n_concepts: 112
   n_classes: 200
-
-script: CUDA_VISIBLE_DEVICES=3 python main.py --configs configs/cub_112.yaml

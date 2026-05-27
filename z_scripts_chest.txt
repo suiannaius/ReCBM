@@ -29,7 +29,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --save-path eval_results/chexpert/oracle_concept_task.json \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python main.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python main.py \
   --configs configs/chexpert.yaml
 
 CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=0 python tools/test_recbm_checkpoint.py \
@@ -233,3 +233,5 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --decrease-uncertainty-target 0.0 \
   --base-uncertainty-mode baseline \
   --seed 42
+
+python tools/merge_relation_plugin_tables.py --dataset chexpert --write-all

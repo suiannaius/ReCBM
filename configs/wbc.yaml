@@ -18,5 +18,3 @@ data:
   n_classes: 5
   process_dicts: {"label": {"Basophil": "0", "Eosinophil": "1", "Lymphocyte": "2", "Monocyte": "3", "Neutrophil": "4"}, "binarys": ["big cell size", "round cell shape", "high nuclear cytoplasmic ratio", "densely chromatin density", "clear cytoplasm texture", "yes cytoplasm vacuole", "yes granularity"]}
 # opt configs
-
-script: CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python main.py --configs configs/wbc.yaml

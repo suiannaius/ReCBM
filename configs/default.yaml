@@ -5,13 +5,7 @@ seed: 42
 device: 0
 
 model:
-  arch: crf
   backbone: resnet34
-  l1: 256
-  l2: 256
-  use_not: true
-  use_skip: true
-  temperature: 1
   annealing_steps: 10
   
   init_update_scale: 0.5
@@ -22,10 +16,12 @@ model:
   freeze_raw_task_head_stage2: false
   train_raw_task_loss_stage2: true
   coef_raw_task_stage2: 1.0
+  raw_task_head_stage2_lr_scale: 0.5
   initialize_refined_head_from_raw_head: true
   train_time_intervention: false
   p_int: 0.3
-  intervention_uncertainty_value: 0.01
+  intervention_uncertainty_value: 0.00
+  anchor_low_support_threshold: 0.2
 
   trainable_A: false
   learnable_update_scale: true
@@ -34,7 +30,7 @@ model:
   l2_weight: 5.0e-6
   coef_kl: 1.0
   coef_cocnept_loss: 2.0
-  coef_refined_concept: 5.0
+  coef_refined_concept: 10.0
   coef_task_loss: 1.0
   coef_refined_h1_task: 1.0
   relation_weight: 1.0
@@ -59,7 +55,6 @@ xlxs:
   save_dir: ./xlxs
 # opt configs
 opt:
-  optimizer: adamw
   lr_f: 5.0e-4
   lr_g: 5.0e-4
   max_epochs: 100

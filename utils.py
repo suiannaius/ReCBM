@@ -21,7 +21,7 @@ def setup_logger(cfgs):
             settings=wandb.Settings(code_dir="."),
         )
     elif cfgs.log.logger == "csv":
-        logger = CSVLogger(cfgs.exp_name, cfgs.save_dir)
+        logger = CSVLogger(save_dir=cfgs.log.save_dir, name=cfgs.exp_name)
     else:
         logger = False
     return logger

@@ -11,22 +11,22 @@
 # A. ReCBM prerequisites and training
 # -----------------------------------------------------------------------------
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python tools/precompute_A_init.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python tools/precompute_A_init.py \
   --configs configs/skin.yaml \
   --save_pt A_inits/skin_Ainit.pt \
   --save_xlsx A_inits/skin_Ainit.xlsx
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python tools/train_oracle_task_head.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python tools/train_oracle_task_head.py \
   --configs configs/skin.yaml \
   --save-path checkpoints/oracle_task_heads/skin_task_head.pt \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_oracle_concept_task.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_oracle_concept_task.py \
   --configs configs/skin.yaml \
   --save-path eval_results/skin/oracle_concept_task.json \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python main.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python main.py \
   --configs configs/skin.yaml \
   --data.fold 0
 
@@ -39,7 +39,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python tools/test_recbm_c
 # B. ReCBM native eval
 # -----------------------------------------------------------------------------
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_random_flip.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_random_flip.py \
   --configs configs/skin.yaml \
   --ckpt checkpoints/skin/last.ckpt \
   --save-path eval_results/skin/random_flip_hard.json \
@@ -50,7 +50,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --seed 42 \
   --correct-only True
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_concept_missing.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_concept_missing.py \
   --configs configs/skin.yaml \
   --ckpt checkpoints/skin/last.ckpt \
   --save-path eval_results/skin/concept_missing.json \
@@ -60,7 +60,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --uncertainty-target 0.99 \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_intervention_concept.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_intervention_concept.py \
   --dataset skin \
   --exp-name skin \
   --split test \
@@ -69,7 +69,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --seed 42 \
   --wrong-only-intervention
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_intervention_uncertainty.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_intervention_uncertainty.py \
   --dataset skin \
   --exp-name skin \
   --split test \
@@ -83,7 +83,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --decrease-uncertainty-target 0.0 \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_intervention_recovery_concept.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_intervention_recovery_concept.py \
   --dataset skin \
   --exp-name skin \
   --split test \
@@ -93,7 +93,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
   --locked-uncertainty-value 0.0 \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/eval_intervention_recovery_uncertainty.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python eval_experiments/eval_intervention_recovery_uncertainty.py \
   --dataset skin \
   --exp-name skin \
   --split test \
@@ -113,32 +113,32 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python eval_experiments/e
 # C. Comparison baseline training
 # -----------------------------------------------------------------------------
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_cbm.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_cbm.py \
   --configs configs/skin.yaml \
   --epochs 100 \
   --attr-loss-weight 0.01 \
   --weighted-loss none
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_indcbm.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_indcbm.py \
   --configs configs/skin.yaml \
   --concept-epochs 100 \
   --class-epochs 100 \
   --weighted-loss none
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_jointCBM.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_jointCBM.py \
   --configs configs/skin.yaml \
   --epochs 100 \
   --attr-loss-weight 0.01 \
   --weighted-loss none
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_cem.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_cem.py \
   --configs configs/skin.yaml \
   --epochs 150 \
   --emb-dim 16 \
   --training-intervention-prob 0.25 \
   --weighted-loss none
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_probcbm.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_probcbm.py \
   --configs configs/skin.yaml \
   --mc-samples 50 \
   --hidden-dim 16 \
@@ -147,7 +147,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --class-epochs 20 \
   --warm-epochs 5
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/train_ecbm.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/train_ecbm.py \
   --configs configs/skin.yaml \
   --epochs 300 \
   --hid-size 512
@@ -156,7 +156,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
 # D. Baseline + frozen ReCBM relation-plugin sweeps
 # -----------------------------------------------------------------------------
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_corruption.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_corruption.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -166,7 +166,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --sweep-ratios 0.0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9 \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_corruption.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_corruption.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -177,7 +177,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --missing-value 0.5 \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_intervention_concept.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_intervention_concept.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -189,7 +189,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --base-uncertainty-mode baseline \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_intervention_uncertainty.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_intervention_uncertainty.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -203,7 +203,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --base-uncertainty-mode baseline \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_recovery_concept.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_recovery_concept.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -216,7 +216,7 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --base-uncertainty-mode baseline \
   --seed 42
 
-CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experiments/eval_relation_plugin_recovery_uncertainty.py \
+CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python comparison_experiments/eval_relation_plugin_recovery_uncertainty.py \
   --configs configs/skin.yaml \
   --methods cbm,indcbm,jcbm,cem,probcbm,ecbm \
   --baseline-exp-name skin \
@@ -231,3 +231,5 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --decrease-uncertainty-target 0.0 \
   --base-uncertainty-mode baseline \
   --seed 42
+
+python tools/merge_relation_plugin_tables.py --dataset skin --write-all

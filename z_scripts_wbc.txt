@@ -230,3 +230,5 @@ CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=2 python comparison_experim
   --decrease-uncertainty-target 0.0 \
   --base-uncertainty-mode baseline \
   --seed 42
+
+python tools/merge_relation_plugin_tables.py --dataset wbc --write-all

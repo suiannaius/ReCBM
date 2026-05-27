@@ -17,6 +17,3 @@ data:
   n_concepts: 48
   n_classes: 2
   fold: 0
-# opt configs
-
-script: CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python main.py --configs configs/skin.yaml --data.fold 0

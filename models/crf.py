@@ -30,16 +30,23 @@ class ConceptRelationNet(nn.Module):
     Probability-space concept refinement with uncertainty- and conflict-aware gating.
 
     Receiver gate:
-      sigmoid(a_u * u + b_v * violation_score + b_d * disagreement_score + c)
+      sigmoid(a_u * u + b_v * reliable_incoming_violation + c)
       - uncertain concepts are easier to move
-      - violation_score says whether relations want to correct this target
-      - disagreement_score says how far this target sits from neighbor consensus,
-        so low-uncertainty outliers can still be opened for refinement
+      - reliable incoming violation says whether trustworthy source neighbors
+        want to correct this target
 
     Source gate:
-      (1-u) * sigmoid(-b_s * source_conflict_score + c)
+      (1-u) * sigmoid(-b_s * reliable_outgoing_violation + c)
       - uncertainty is a hard reliability ceiling: high-u sources cannot speak loudly
-      - among sufficiently certain sources, self-conflicting concepts speak less strongly
+      - among sufficiently certain sources, concepts that conflict with reliable
+        neighbors speak less strongly
+
+    Anchor gate:
+      sigmoid(a_c * (1-u) - a_d * initial_disagreement
+              + a_s * low_support - a_r * final_receiver_gate + b)
+      - low uncertainty and low initial disagreement preserve the input more strongly
+      - weak reliable relation support softly increases fallback anchoring
+      - releases concepts that the receiver path still wants to move otherwise
 
     Relation strengths are per-target vectors, so each target concept can learn
     how receptive it should be to each relation family.
@@ -51,13 +58,19 @@ class ConceptRelationNet(nn.Module):
         num_refine_steps,
         eps=1e-6,
         learnable_update_scale=True,
+        anchor_low_support_threshold=0.2,
     ):
         super().__init__()
         self.n_concepts = int(n_concepts)
         self.num_refine_steps = int(num_refine_steps)
         self.eps = float(eps)
         self.learnable_update_scale = bool(learnable_update_scale)
-
+        self.anchor_low_support_threshold = float(anchor_low_support_threshold)
+        if not 0.0 < self.anchor_low_support_threshold <= 1.0:
+            raise ValueError(
+                "anchor_low_support_threshold must be in (0, 1], "
+                f"got {self.anchor_low_support_threshold}"
+            )
         self.A_co_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
         self.A_imp_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
         self.A_exc_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
@@ -70,25 +83,21 @@ class ConceptRelationNet(nn.Module):
         self.log_lambda_exc = nn.Parameter(torch.zeros(n_concepts))
 
         # Positive slopes keep the semantics stable; biases are unconstrained.
-        # receiver: open for high uncertainty and/or strong incoming violation
+        # receiver: open for high uncertainty and/or strong reliable incoming violation
         self.log_receiver_uncertainty_coef = nn.Parameter(torch.tensor(0.0))
         self.log_receiver_violation_coef = nn.Parameter(torch.tensor(0.0))
-        self.log_receiver_disagreement_coef = nn.Parameter(torch.tensor(0.0))
         self.receiver_bias = nn.Parameter(torch.tensor(-0.5))
 
-        # source: raw certainty is a hard reliability ceiling; source conflict can
-        # further reduce influence among otherwise certain sources.
-        self.log_source_conflict_coef = nn.Parameter(torch.tensor(0.0))
+        # source: raw certainty is a hard reliability ceiling; reliable-neighbor
+        # violation can further reduce influence among otherwise certain sources.
+        self.log_source_reliable_violation_coef = nn.Parameter(torch.tensor(0.0))
         self.source_bias = nn.Parameter(torch.tensor(0.5))
 
-        # anchor: preserve the original soft concept when it is certain and initially
-        # neighborhood-consistent; only become more conservative when the incoming
-        # neighborhood has unusually weak reliable support. Release it for true
-        # outliers or when the receiver path still wants to move after refinement.
+        # anchor: final fallback that softly combines confidence, initial
+        # neighborhood agreement, weak reliable relation coverage, and receiver release.
         self.log_anchor_certainty_coef = nn.Parameter(torch.tensor(0.0))
         self.log_anchor_disagreement_coef = nn.Parameter(torch.tensor(0.0))
         self.log_anchor_low_support_coef = nn.Parameter(torch.tensor(0.0))
-        self.anchor_low_support_threshold = 0.2
         self.log_anchor_receiver_release_coef = nn.Parameter(torch.tensor(0.0))
         self.anchor_bias = nn.Parameter(torch.tensor(0.5))
 
@@ -119,8 +128,7 @@ class ConceptRelationNet(nn.Module):
         return {
             "receiver_uncertainty": torch.exp(self.log_receiver_uncertainty_coef),
             "receiver_violation": torch.exp(self.log_receiver_violation_coef),
-            "receiver_disagreement": torch.exp(self.log_receiver_disagreement_coef),
-            "source_conflict": torch.exp(self.log_source_conflict_coef),
+            "source_reliable_violation": torch.exp(self.log_source_reliable_violation_coef),
             "anchor_certainty": torch.exp(self.log_anchor_certainty_coef),
             "anchor_disagreement": torch.exp(self.log_anchor_disagreement_coef),
             "anchor_low_support": torch.exp(self.log_anchor_low_support_coef),
@@ -143,17 +151,18 @@ class ConceptRelationNet(nn.Module):
         coefficients = self._positive_gate_coefficients()
         certainty = (1.0 - u).clamp(0.0, 1.0)
 
-        # Outgoing conflict: if a source often disagrees with its relation neighborhood,
-        # it should become less persuasive even when its raw uncertainty is low.
-        outgoing_weight = A_co + A_imp + A_exc
-        outgoing_conflict = (
+        # Reliable-neighbor outgoing violation: a source is penalized only when it
+        # conflicts with neighbors that are themselves certain enough to be trusted.
+        reliable_neighbor = certainty.unsqueeze(1)  # [B, 1, target_j]
+        outgoing_weight = (A_co + A_imp + A_exc).unsqueeze(0) * reliable_neighbor
+        outgoing_violation = reliable_neighbor * (
             A_co.unsqueeze(0) * co_residual.abs()
             + A_imp.unsqueeze(0) * imp_violation
             + A_exc.unsqueeze(0) * exc_violation
         )
-        source_conflict = self._normalize_message(
-            outgoing_conflict,
-            outgoing_weight.unsqueeze(0).expand_as(outgoing_conflict),
+        source_reliable_violation = self._normalize_message(
+            outgoing_violation,
+            outgoing_weight.expand_as(outgoing_violation),
             dim=2,
         )
 
@@ -161,11 +170,11 @@ class ConceptRelationNet(nn.Module):
         # source was externally marked uncertain (e.g. after a corruption), it
         # should not regain a loud voice merely because the bias is positive.
         source_logits = (
-            - coefficients["source_conflict"] * source_conflict
+            - coefficients["source_reliable_violation"] * source_reliable_violation
             + self.source_bias
         )
         source_gate = certainty * torch.sigmoid(source_logits)
-        return source_gate, source_conflict
+        return source_gate, source_reliable_violation
 
     def _compute_neighbor_disagreement(self, p, W_co, W_imp, W_exc, p_source):
         """
@@ -190,38 +199,64 @@ class ConceptRelationNet(nn.Module):
         disagreement_score = co_disagreement + imp_disagreement + exc_disagreement
         return disagreement_score, co_disagreement, imp_disagreement, exc_disagreement
 
-    def _get_receiver_gate(self, u, delta_co, delta_imp, delta_exc, disagreement_score):
+    def _compute_reliable_incoming_violation(
+        self,
+        source_gate_ij,
+        co_residual,
+        imp_violation,
+        exc_violation,
+        A_co,
+        A_imp,
+        A_exc,
+    ):
+        incoming_weight = (A_co + A_imp + A_exc).unsqueeze(0) * source_gate_ij
+        incoming_violation = source_gate_ij * (
+            A_co.unsqueeze(0) * co_residual.abs()
+            + A_imp.unsqueeze(0) * imp_violation
+            + A_exc.unsqueeze(0) * exc_violation
+        )
+        return self._normalize_message(
+            incoming_violation,
+            incoming_weight.expand_as(incoming_violation),
+            dim=1,
+        )
+
+    def _get_receiver_gate(self, u, reliable_incoming_violation):
         coefficients = self._positive_gate_coefficients()
-        violation_score = delta_co.abs() + delta_imp.abs() + delta_exc.abs()
         receiver_logits = (
             coefficients["receiver_uncertainty"] * u
-            + coefficients["receiver_violation"] * violation_score
-            + coefficients["receiver_disagreement"] * disagreement_score
+            + coefficients["receiver_violation"] * reliable_incoming_violation
             + self.receiver_bias
         )
-        receiver_gate = torch.sigmoid(receiver_logits)
-        return receiver_gate, violation_score
+        return torch.sigmoid(receiver_logits)
 
 
-    def _get_anchor_gate(self, u, initial_disagreement_score, initial_neighbor_support, final_receiver_gate):
+    def _get_anchor_gate(
+        self,
+        u,
+        initial_disagreement_score,
+        initial_neighbor_support,
+        final_receiver_gate,
+    ):
         coefficients = self._positive_gate_coefficients()
         certainty = (1.0 - u).clamp(0.0, 1.0)
         low_support = F.relu(self.anchor_low_support_threshold - initial_neighbor_support)
-        anchor_logits = (
+        fallback_logits = (
             coefficients["anchor_certainty"] * certainty
             - coefficients["anchor_disagreement"] * initial_disagreement_score
             + coefficients["anchor_low_support"] * low_support
             - coefficients["anchor_receiver_release"] * final_receiver_gate
             + self.anchor_bias
         )
-        return torch.sigmoid(anchor_logits), low_support
+        anchor_gate = torch.sigmoid(fallback_logits)
+        return anchor_gate, low_support
 
     def _single_step(self, p, u, A_co, A_imp, A_exc):
         lambdas = self._positive_lambdas()
         update_scale = self._positive_update_scale() if self.learnable_update_scale else p.new_tensor(1.0)
 
         p_source, p_target, co_residual, imp_violation, exc_violation = self._compute_pairwise_violations(p)
-        source_gate, source_conflict = self._get_source_gate(
+        source_gate, source_reliable_violation = self._get_source_gate(
             u, co_residual, imp_violation, exc_violation, A_co, A_imp, A_exc
         )
         source_gate_ij = source_gate.unsqueeze(2)
@@ -242,10 +277,8 @@ class ConceptRelationNet(nn.Module):
             p, W_co, W_imp, W_exc, p_source
         )
 
-        # Reliability of the incoming neighborhood for each target concept.  This is
-        # not just raw certainty: source_gate already combines source certainty
-        # (1-u) with source-side conflict, so unreliable or self-inconsistent
-        # neighbors count less as evidence against the receiver.
+        # Reliable relation coverage for each target concept. This is coverage,
+        # not violation: anchor gate uses it only as a fallback signal.
         incoming_base_weight = A_co + A_imp + A_exc
         neighbor_support = self._normalize_message(
             incoming_base_weight.unsqueeze(0) * source_gate_ij,
@@ -254,9 +287,16 @@ class ConceptRelationNet(nn.Module):
         ).clamp(0.0, 1.0)
         effective_disagreement_score = disagreement_score * neighbor_support
 
-        receiver_gate, violation_score = self._get_receiver_gate(
-            u, delta_co, delta_imp, delta_exc, disagreement_score
+        reliable_incoming_violation = self._compute_reliable_incoming_violation(
+            source_gate_ij,
+            co_residual,
+            imp_violation,
+            exc_violation,
+            A_co,
+            A_imp,
+            A_exc,
         )
+        receiver_gate = self._get_receiver_gate(u, reliable_incoming_violation)
 
         # Per-target lambdas broadcast over batch dimension.
         delta_total = (
@@ -285,7 +325,8 @@ class ConceptRelationNet(nn.Module):
             "delta_imp_abs": delta_imp.abs().mean().detach(),
             "delta_exc_abs": delta_exc.abs().mean().detach(),
             "delta_total_abs": delta_total.abs().mean().detach(),
-            "violation_score_mean": violation_score.mean().detach(),
+            "reliable_incoming_violation": reliable_incoming_violation,
+            "reliable_incoming_violation_mean": reliable_incoming_violation.mean().detach(),
             "disagreement_score": disagreement_score,
             "disagreement_score_mean": disagreement_score.mean().detach(),
             "neighbor_support": neighbor_support,
@@ -295,7 +336,8 @@ class ConceptRelationNet(nn.Module):
             "co_disagreement_mean": co_disagreement.mean().detach(),
             "imp_disagreement_mean": imp_disagreement.mean().detach(),
             "exc_disagreement_mean": exc_disagreement.mean().detach(),
-            "source_conflict_mean": source_conflict.mean().detach(),
+            "source_reliable_violation": source_reliable_violation,
+            "source_reliable_violation_mean": source_reliable_violation.mean().detach(),
             "receiver_gate": receiver_gate,
             "receiver_gate_mean": receiver_gate.mean().detach(),
             "source_gate_mean": source_gate.mean().detach(),
@@ -326,9 +368,9 @@ class ConceptRelationNet(nn.Module):
             initial_stats = None
             final_stats = None
 
-        # Final anchor: preserve confident inputs that were already neighborhood-consistent
-        # at the entrance; do not pull repaired outliers back just because refinement made
-        # their final disagreement small.
+        # Final anchor: fall back to the original input when it is confident,
+        # initially neighborhood-consistent, weakly supported by reliable neighbors,
+        # and the final receiver path is not asking strongly to move.
         p_refined = anchor_gate * p_input + (1.0 - anchor_gate) * p
         p_refined = p_refined.clamp(self.eps, 1.0 - self.eps)
 
@@ -370,7 +412,8 @@ class ConceptRelationNet(nn.Module):
                 "delta_imp_abs": torch.zeros((), device=p_input.device),
                 "delta_exc_abs": torch.zeros((), device=p_input.device),
                 "delta_total_abs": torch.zeros((), device=p_input.device),
-                "violation_score_mean": torch.zeros((), device=p_input.device),
+                "reliable_incoming_violation": torch.zeros_like(p_input),
+                "reliable_incoming_violation_mean": torch.zeros((), device=p_input.device),
                 "disagreement_score": torch.zeros_like(p_input),
                 "initial_disagreement_score": torch.zeros_like(p_input),
                 "final_disagreement_score": torch.zeros_like(p_input),
@@ -394,7 +437,8 @@ class ConceptRelationNet(nn.Module):
                 "co_disagreement_mean": torch.zeros((), device=p_input.device),
                 "imp_disagreement_mean": torch.zeros((), device=p_input.device),
                 "exc_disagreement_mean": torch.zeros((), device=p_input.device),
-                "source_conflict_mean": torch.zeros((), device=p_input.device),
+                "source_reliable_violation": torch.zeros_like(p_input),
+                "source_reliable_violation_mean": torch.zeros((), device=p_input.device),
                 "receiver_gate": torch.zeros_like(p_input),
                 "receiver_gate_mean": torch.zeros((), device=p_input.device),
                 "final_receiver_gate_mean": torch.zeros((), device=p_input.device),
@@ -471,6 +515,22 @@ class ReCBM(pl.LightningModule):
         self.freeze_raw_task_head_stage2 = bool(getattr(cfgs.model, "freeze_raw_task_head_stage2", True))
         self.train_raw_task_loss_stage2 = bool(getattr(cfgs.model, "train_raw_task_loss_stage2", False))
         self.coef_raw_task_stage2 = float(getattr(cfgs.model, "coef_raw_task_stage2", 0.0))
+        if self.coef_raw_task_stage2 < 0.0:
+            raise ValueError(
+                "model.coef_raw_task_stage2 must be >= 0, "
+                f"got {self.coef_raw_task_stage2}"
+            )
+        self.raw_task_head_stage2_lr_scale = float(
+            getattr(cfgs.model, "raw_task_head_stage2_lr_scale", 0.5)
+        )
+        if self.raw_task_head_stage2_lr_scale < 0.0:
+            raise ValueError(
+                "model.raw_task_head_stage2_lr_scale must be >= 0, "
+                f"got {self.raw_task_head_stage2_lr_scale}"
+            )
+        self.initialize_refined_head_from_raw_head = bool(
+            getattr(cfgs.model, "initialize_refined_head_from_raw_head", True)
+        )
         self.coef_refined_h1_task = float(getattr(cfgs.model, "coef_refined_h1_task", 1.0))
         self.train_time_intervention = bool(
             cfgs.model.get(
@@ -492,7 +552,6 @@ class ReCBM(pl.LightningModule):
                 "model.intervention_uncertainty_value must be in [0, 1], "
                 f"got {self.intervention_uncertainty_value}"
             )
-
         self.loss_concept = loss_concept
         self.loss_kl_c = kl_loss_c
 
@@ -509,7 +568,13 @@ class ReCBM(pl.LightningModule):
             n_concepts=self.n_concepts,
             init_update_scale=cfgs.model.init_update_scale,
             num_refine_steps=cfgs.model.num_refine_steps,
-            learnable_update_scale=cfgs.model.learnable_update_scale
+            learnable_update_scale=cfgs.model.learnable_update_scale,
+            anchor_low_support_threshold=float(
+                cfgs.model.get(
+                    "anchor_low_support_threshold",
+                    cfgs.model.get("anchor-low-support-threshold", 0.2),
+                )
+            ),
         )
 
         task_head_hidden_dim = getattr(cfgs.model, "task_head_hidden_dim", None)
@@ -523,6 +588,7 @@ class ReCBM(pl.LightningModule):
         self._stepped_concept = False
         self._stepped_raw_head = False
         self._stepped_refine = False
+        self._raw_task_head_stage2_lr_initialized = False
 
         self.train_y_true = []
         self.train_y_pred_raw = []
@@ -535,6 +601,27 @@ class ReCBM(pl.LightningModule):
         for p in module.parameters():
             p.requires_grad = flag
 
+    def _has_trainable_params(self, module):
+        return any(p.requires_grad for p in module.parameters())
+
+    def _reset_raw_task_head_stage2_lr(self, opt_raw_task_head):
+        if self._raw_task_head_stage2_lr_initialized:
+            return
+        if not self._has_trainable_params(self.task_head_raw):
+            self._raw_task_head_stage2_lr_initialized = True
+            return
+
+        stage2_lr = float(self.opt_cfgs.lr_g) * self.raw_task_head_stage2_lr_scale
+        for param_group in opt_raw_task_head.param_groups:
+            param_group["lr"] = stage2_lr
+            param_group["initial_lr"] = stage2_lr
+        if hasattr(self, "sch_raw_task_head_stage2"):
+            self.sch_raw_task_head_stage2.base_lrs = [
+                stage2_lr for _ in opt_raw_task_head.param_groups
+            ]
+        self._raw_task_head_stage2_lr_initialized = True
+        self.print(f"[task head] reset raw task head Stage-2 lr to {stage2_lr:.6g}")
+
     def _freeze_bn(self, module):
         for m in module.modules():
             if isinstance(m, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)):
@@ -544,6 +631,9 @@ class ReCBM(pl.LightningModule):
         return min(1.0, max(0.0, t / float(T)))
 
     def _copy_raw_head_to_refined_head(self):
+        if not self.initialize_refined_head_from_raw_head:
+            self._refined_head_initialized_from_raw = True
+            return
         if self._refined_head_initialized_from_raw:
             return
         self.task_head_refined.load_state_dict(self.task_head_raw.state_dict())
@@ -607,7 +697,7 @@ class ReCBM(pl.LightningModule):
         p_intervened = (
             intervention_mask_float * c_true
             + (1.0 - intervention_mask_float) * p_concept
-        )
+        ).clamp(1e-6, 1.0 - 1e-6)
         u_target = torch.full_like(u_concept, self.intervention_uncertainty_value)
         u_intervened = torch.where(intervention_mask, u_target, u_concept).clamp(0.0, 1.0)
         return p_intervened, u_intervened, intervention_mask_float
@@ -664,13 +754,13 @@ class ReCBM(pl.LightningModule):
             logits_y_refined_for_loss = self.task_head_refined(p_refined_for_task_loss)
         else:
             train_intervention_mask = torch.zeros_like(p_raw)
+            p_refined_for_task_loss = p_refined
             logits_y_raw_for_loss = logits_y_raw
             logits_y_refined_for_loss = logits_y_refined
 
         raw_task_loss = F.cross_entropy(logits_y_raw_for_loss, y)
         refined_task_loss = F.cross_entropy(logits_y_refined_for_loss, y)
         refined_h1_task_loss = F.cross_entropy(self.task_head_raw(p_refined_for_task_loss), y)
-
         refined_concept_loss = F.binary_cross_entropy(p_refined, c_float)
         consistency_loss = concept_consistency_loss(p_raw, p_refined)
 
@@ -740,7 +830,7 @@ class ReCBM(pl.LightningModule):
             "delta_imp_abs": relation_out["delta_imp_abs"],
             "delta_exc_abs": relation_out["delta_exc_abs"],
             "delta_total_abs": relation_out["delta_total_abs"],
-            "violation_score_mean": relation_out["violation_score_mean"],
+            "reliable_incoming_violation_mean": relation_out["reliable_incoming_violation_mean"],
             "disagreement_score_mean": relation_out["disagreement_score_mean"],
             "neighbor_support_mean": relation_out["neighbor_support_mean"],
             "effective_disagreement_score_mean": relation_out["effective_disagreement_score_mean"],
@@ -754,19 +844,19 @@ class ReCBM(pl.LightningModule):
             "co_disagreement_mean": relation_out["co_disagreement_mean"],
             "imp_disagreement_mean": relation_out["imp_disagreement_mean"],
             "exc_disagreement_mean": relation_out["exc_disagreement_mean"],
-            "source_conflict_mean": relation_out["source_conflict_mean"],
+            "source_reliable_violation_mean": relation_out["source_reliable_violation_mean"],
             "receiver_gate_mean": relation_out["receiver_gate_mean"],
             "final_receiver_gate_mean": relation_out["final_receiver_gate_mean"],
             "source_gate_mean": relation_out["source_gate_mean"],
             "anchor_gate_mean": relation_out["anchor_gate_mean"],
             "receiver_uncertainty_coef": torch.exp(self.concept_relation_net.log_receiver_uncertainty_coef).detach(),
             "receiver_violation_coef": torch.exp(self.concept_relation_net.log_receiver_violation_coef).detach(),
-            "receiver_disagreement_coef": torch.exp(self.concept_relation_net.log_receiver_disagreement_coef).detach(),
-            "source_conflict_coef": torch.exp(self.concept_relation_net.log_source_conflict_coef).detach(),
+            "source_reliable_violation_coef": torch.exp(self.concept_relation_net.log_source_reliable_violation_coef).detach(),
             "anchor_certainty_coef": torch.exp(self.concept_relation_net.log_anchor_certainty_coef).detach(),
             "anchor_disagreement_coef": torch.exp(self.concept_relation_net.log_anchor_disagreement_coef).detach(),
             "anchor_low_support_coef": torch.exp(self.concept_relation_net.log_anchor_low_support_coef).detach(),
             "anchor_receiver_release_coef": torch.exp(self.concept_relation_net.log_anchor_receiver_release_coef).detach(),
+            "anchor_low_support_threshold": p_raw.new_tensor(self.concept_relation_net.anchor_low_support_threshold),
             "receiver_bias": self.concept_relation_net.receiver_bias.detach(),
             "source_bias": self.concept_relation_net.source_bias.detach(),
             "anchor_bias": self.concept_relation_net.anchor_bias.detach(),
@@ -787,6 +877,7 @@ class ReCBM(pl.LightningModule):
 
         if self.current_epoch >= self.stage1_epochs:
             self._copy_raw_head_to_refined_head()
+            self._reset_raw_task_head_stage2_lr(opt_raw_task_head)
 
         self._stepped_concept = False
         self._stepped_raw_head = False
@@ -799,9 +890,12 @@ class ReCBM(pl.LightningModule):
                 + self.coef_au * losses["au_loss"]
             )
             opt_concept.zero_grad()
+            opt_raw_task_head.zero_grad()
             self.manual_backward(total_loss)
             opt_concept.step()
+            opt_raw_task_head.step()
             self._stepped_concept = True
+            self._stepped_raw_head = True
         else:
             stage2_loss_terms = [
                 self.task_weight * losses["refined_task_loss"],
@@ -811,6 +905,10 @@ class ReCBM(pl.LightningModule):
                 self.coef_consistency * losses["consistency_loss"],
                 self.coef_logic * losses["logic_loss"],
             ]
+            if self.train_raw_task_loss_stage2 and self.coef_raw_task_stage2 > 0.0:
+                stage2_loss_terms.append(
+                    self.coef_raw_task_stage2 * losses["raw_task_loss"]
+                )
             if not self.freeze_pre_concept_model:
                 stage2_loss_terms.extend([
                     self.concept_weight * losses["concept_total_loss"],
@@ -828,8 +926,9 @@ class ReCBM(pl.LightningModule):
             if not self.freeze_pre_concept_model:
                 opt_concept.step()
                 self._stepped_concept = True
-            opt_raw_task_head.step()
-            self._stepped_raw_head = True
+            if self._has_trainable_params(self.task_head_raw):
+                opt_raw_task_head.step()
+                self._stepped_raw_head = True
             if (not self.freeze_relation_network_stage2) or any(p.requires_grad for p in self.task_head_refined.parameters()):
                 opt_refine_path.step()
                 self._stepped_refine = True
@@ -945,7 +1044,10 @@ class ReCBM(pl.LightningModule):
         if self._stepped_concept:
             self.sch_concept.step()
         if self._stepped_raw_head:
-            self.sch_raw_task_head.step()
+            if self.current_epoch < self.stage1_epochs:
+                self.sch_raw_task_head_stage1.step()
+            else:
+                self.sch_raw_task_head_stage2.step()
         if self._stepped_refine:
             self.sch_refine_path.step()
 
@@ -992,16 +1094,20 @@ class ReCBM(pl.LightningModule):
             opt_concept,
             T_max=self.stage1_epochs
         )
-        self.sch_raw_task_head = torch.optim.lr_scheduler.CosineAnnealingLR(
+        self.sch_raw_task_head_stage1 = torch.optim.lr_scheduler.CosineAnnealingLR(
             opt_raw_task_head,
             T_max=self.stage1_epochs
         )
 
-        # Stage2 scheduler
-        # Stage2 lr 可以独立控制，初始值可以设置为较小，T_max = max_epochs - stage1_epochs
+        # Stage2 schedulers use a fresh cosine horizon for the remaining epochs.
+        stage2_epochs = max(1, self.opt_cfgs.max_epochs - self.stage1_epochs)
+        self.sch_raw_task_head_stage2 = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_raw_task_head,
+            T_max=stage2_epochs
+        )
         self.sch_refine_path = torch.optim.lr_scheduler.CosineAnnealingLR(
             opt_refine_path,
-            T_max=self.opt_cfgs.max_epochs - self.stage1_epochs
+            T_max=stage2_epochs
         )
 
         return [opt_concept, opt_raw_task_head, opt_refine_path]

@@ -15,6 +15,16 @@ __pycache__/
 .cache/
 logs/
 
+
+# Experiment outputs and generated analysis artifacts
+eval_results/
+comparison_experiments/outputs/
+xlxs/
+*.xlsx
+relations/
+figures/
+A_inits/
+
 # Virtual environments
 .venv/
 venv/

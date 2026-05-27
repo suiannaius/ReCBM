@@ -3,16 +3,7 @@ extends: configs/default.yaml
 exp_name: cub_0410
 
 model:
-  arch: crf
   backbone: resnet34
-
-  l1: 256
-  l2: 256
-  use_not: true
-  use_skip: true
-  temperature: 1
-
-  use_refined_c_for_pred: true
   trainable_A: false
 
   init_update_scale: 0.1
@@ -43,7 +34,6 @@ data:
   n_classes: 200
 
 opt:
-  optimizer: adamw
   lr_f: 5.0e-4
   lr_g: 5.0e-4
   max_epochs: 100
