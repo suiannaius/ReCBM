@@ -1,0 +1,13 @@
+{
+  "experiment": "soft_concept_leakage_diagnostic_index",
+  "exp_name": "wbc",
+  "dataset": "wbcatt",
+  "outputs": {
+    "recbm": "leakage_diagnostics/results/wbc/recbm/zero_corruption/recbm_soft_concept_leakage.json",
+    "cbm": "leakage_diagnostics/results/wbc/cbm/zero_corruption/cbm_soft_concept_leakage.json",
+    "indcbm": "leakage_diagnostics/results/wbc/indcbm/zero_corruption/indcbm_soft_concept_leakage.json",
+    "cem": "leakage_diagnostics/results/wbc/cem/zero_corruption/cem_soft_concept_leakage.json",
+    "ecbm": "leakage_diagnostics/results/wbc/ecbm/zero_corruption/ecbm_soft_concept_leakage.json",
+    "probcbm": "leakage_diagnostics/results/wbc/probcbm/zero_corruption/probcbm_soft_concept_leakage.json"
+  }
+}

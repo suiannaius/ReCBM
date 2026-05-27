@@ -1,0 +1,37 @@
+# =============================================================================
+# Sensitivity experiments: ReCBM + all baselines
+# Outputs per run:
+#   sensitivity.json
+#   per_concept_importance.tsv
+#   random_curve.tsv
+#   topk_important_curve.tsv
+# =============================================================================
+
+# ----------------------------- WBC -------------------------------------------
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method recbm   --ckpt checkpoints/wbc/last.ckpt                              --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method cbm     --ckpt comparison_experiments/outputs/wbc/cbm/last.pt      --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method cem     --ckpt comparison_experiments/outputs/wbc/cem/last.pt      --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method probcbm --ckpt comparison_experiments/outputs/wbc/probcbm/last.pt  --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method ecbm    --ckpt comparison_experiments/outputs/wbc/ecbm/last.pt     --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method recbm   --ckpt checkpoints/wbc/last.ckpt                              --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method cbm     --ckpt comparison_experiments/outputs/wbc/cbm/last.pt      --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method cem     --ckpt comparison_experiments/outputs/wbc/cem/last.pt      --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method probcbm --ckpt comparison_experiments/outputs/wbc/probcbm/last.pt  --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/wbc.yaml --method ecbm    --ckpt comparison_experiments/outputs/wbc/ecbm/last.pt     --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+
+# ----------------------------- Skin ------------------------------------------
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method recbm   --ckpt checkpoints/skin/last.ckpt                              --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method cbm     --ckpt comparison_experiments/outputs/skin/cbm/last.pt      --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method cem     --ckpt comparison_experiments/outputs/skin/cem/last.pt      --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method probcbm --ckpt comparison_experiments/outputs/skin/probcbm/last.pt  --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method ecbm    --ckpt comparison_experiments/outputs/skin/ecbm/last.pt     --corruption hard_flip --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method recbm   --ckpt checkpoints/skin/last.ckpt                              --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method cbm     --ckpt comparison_experiments/outputs/skin/cbm/last.pt      --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method cem     --ckpt comparison_experiments/outputs/skin/cem/last.pt      --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method probcbm --ckpt comparison_experiments/outputs/skin/probcbm/last.pt  --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+CUDA_VISIBLE_DEVICES=1 python sensitivity_experiments/eval_concept_sensitivity.py --configs configs/skin.yaml --method ecbm    --ckpt comparison_experiments/outputs/skin/ecbm/last.pt     --corruption missing --missing-value 0.5 --ratios 0.0,0.1,0.2,0.3,0.4,0.5 --seed 42
+
+# ECBM uses official-gradient sensitivity by default.
+# Append --ecbm-y-mode concept_path only if you need the faster diagnostic path.

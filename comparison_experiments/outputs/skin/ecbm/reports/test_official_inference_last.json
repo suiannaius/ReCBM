@@ -1,0 +1,13 @@
+{
+  "method": "ecbm",
+  "exp_name": "skin",
+  "dataset": "skincon",
+  "checkpoint": "last.pt",
+  "inference": "official_gradient_inference",
+  "metrics": {
+    "c_acc": 0.9520719647407532,
+    "c_f1": 0.7244347929954529,
+    "y_acc": 0.7978142076502732,
+    "y_f1": 0.7962567327656245
+  }
+}

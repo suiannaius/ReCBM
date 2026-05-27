@@ -1,0 +1,22 @@
+extends: configs/default.yaml
+
+exp_name: wbc
+
+model:
+  A_init_path: ./A_inits/wbc_Ainit.pt
+  train_time_intervention: true
+  oracle_task_head_init_path: checkpoints/oracle_task_heads/wbc_task_head.pt
+# data configs
+data:
+  data_dir: ./Datasets/PBC
+  dataset: wbcatt
+  batch_size: 64
+  img_size: 224
+  img_mean: [0.485, 0.456, 0.406]
+  img_std: [0.229, 0.224, 0.225]
+  n_concepts: 24
+  n_classes: 5
+  process_dicts: {"label": {"Basophil": "0", "Eosinophil": "1", "Lymphocyte": "2", "Monocyte": "3", "Neutrophil": "4"}, "binarys": ["big cell size", "round cell shape", "high nuclear cytoplasmic ratio", "densely chromatin density", "clear cytoplasm texture", "yes cytoplasm vacuole", "yes granularity"]}
+# opt configs
+
+script: CUBLAS_WORKSPACE_CONFIG=:4096:8 CUDA_VISIBLE_DEVICES=5 python main.py --configs configs/wbc.yaml

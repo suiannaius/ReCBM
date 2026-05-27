@@ -1,0 +1,309 @@
+\section{Method}
+\label{sec:method}
+
+We propose a relation-enhanced concept bottleneck model, denoted as ReCBM, that augments a standard concept bottleneck with an explicit concept-relation refinement module.  Given an image $x$, the model first predicts a probabilistic concept vector and an uncertainty vector, then performs probability-space message passing over learned or precomputed concept relations, and finally predicts the task label from both the raw and relation-refined concepts.  The central design goal is to repair uncertain or relation-inconsistent concepts while preserving concepts that are already confident and consistent with their relation neighborhood.
+
+\subsection{Problem Setup and Notation}
+\label{subsec:setup}
+
+Each example consists of an input image $x$, a class label $y \in \{1,\ldots,K\}$, and a binary concept annotation vector $c \in \{0,1\}^{C}$, where $C$ is the number of concepts.  A concept bottleneck model maps
+\begin{equation}
+    x \mapsto \hat{c} \mapsto \hat{y}.
+\end{equation}
+In ReCBM, the image encoder produces a raw concept probability vector $p^{0} \in [0,1]^C$ and a concept uncertainty vector $u \in [0,1]^C$.  The relation module refines $p^{0}$ into $p^{R}$, and two task heads are used:
+\begin{equation}
+    z^{\mathrm{raw}} = h_1(p^{0}), \qquad
+    z^{\mathrm{ref}} = h_2(p^{R}),
+\end{equation}
+where $z$ denotes class logits.  The raw head $h_1$ is used to preserve the standard CBM decision path, while the refined head $h_2$ adapts the downstream classifier to the geometry of relation-refined concepts.
+
+\subsection{Evidence-Based Raw Concept Predictor}
+\label{subsec:raw_concepts}
+
+The visual backbone $f_\theta$ extracts an image feature $v=f_\theta(x)$.  For each concept $i$, a concept-specific linear head predicts two evidence parameters:
+\begin{equation}
+    (\tilde{\alpha}_i,\tilde{\beta}_i) = g_i(v), \qquad
+    \alpha_i = \mathrm{softplus}(\tilde{\alpha}_i)+1,\qquad
+    \beta_i = \mathrm{softplus}(\tilde{\beta}_i)+1.
+\end{equation}
+The raw concept probability and uncertainty are then computed as
+\begin{equation}
+    p^0_i = \frac{\alpha_i}{\alpha_i+\beta_i}, \qquad
+    u_i = \mathrm{clip}\left(\frac{2}{\alpha_i+\beta_i},0,1\right).
+\end{equation}
+Thus, concentrated Beta evidence yields small uncertainty, while weak evidence yields high uncertainty.  The raw concept predictor is supervised by an evidential concept loss and a KL regularizer.  For binary concept target $c_i$, the per-concept evidential term is
+\begin{equation}
+    \mathcal{L}_{\mathrm{concept}}
+    =
+    \mathbb{E}_{i}
+    \left[
+    \psi(\alpha_i+\beta_i)
+    - c_i \psi(\alpha_i)
+    - (1-c_i)\psi(\beta_i)
+    \right],
+\end{equation}
+where $\psi(\cdot)$ is the digamma function.  The KL term is annealed during early training.
+
+We also use an accuracy-uncertainty calibration loss.  Let $\bar{c}_i=\mathbf{1}[p^0_i\geq 0.5]$, $m_i=\mathbf{1}[\bar{c}_i=c_i]$, and $s_i=\max(p^0_i,1-p^0_i)$.  Correct predictions are encouraged to have low uncertainty and incorrect predictions high uncertainty:
+\begin{equation}
+    \mathcal{L}_{\mathrm{AU}}
+    =
+    \mathbb{E}_i
+    \left[
+    a_t m_i \left(-s_i \log(1-u_i)\right)
+    +
+    (1-a_t)(1-m_i)\left(-(1-s_i)\log u_i\right)
+    \right],
+\end{equation}
+where $a_t$ follows an exponential annealing schedule.
+
+\subsection{Concept Relation Graph}
+\label{subsec:relation_graph}
+
+ReCBM uses three relation families between concepts:
+\begin{itemize}
+    \item \textbf{Co-occurrence} $A^{\mathrm{co}}_{ij}$: concepts $i$ and $j$ tend to have similar truth values.
+    \item \textbf{Implication} $A^{\mathrm{imp}}_{ij}$: concept $i$ implies concept $j$, i.e., $p_i \leq p_j$ should hold.
+    \item \textbf{Exclusion} $A^{\mathrm{exc}}_{ij}$: concepts $i$ and $j$ should not both be active, i.e., $p_i+p_j\leq 1$.
+\end{itemize}
+The co-occurrence and exclusion matrices are symmetric, while the implication matrix is directed.  In the current implementation, relation strengths are stored as raw logits and transformed by a sigmoid:
+\begin{equation}
+    A = \sigma(A_{\mathrm{raw}}),
+\end{equation}
+with diagonal entries masked out.  Unless otherwise stated, the relation matrices are initialized from the training-set concept annotations and then frozen during ReCBM training.
+
+For initialization, we estimate conditional probabilities with Laplace smoothing.  Let $P(c_j=1\mid c_i=1)$ and $P(c_j=0\mid c_i=1)$ be computed from the training concepts.  The initial relation strengths are
+\begin{align}
+    A^{\mathrm{co}}_{ij} &= P(c_j=1\mid c_i=1)P(c_i=1\mid c_j=1),\\
+    A^{\mathrm{imp}}_{ij} &= P(c_j=1\mid c_i=1)\left(1-P(c_i=1\mid c_j=1)\right),\\
+    A^{\mathrm{exc}}_{ij} &= \min\left(P(c_j=0\mid c_i=1), P(c_i=0\mid c_j=1)\right).
+\end{align}
+Pairs whose concepts have insufficient positive support are masked out.  These continuous strengths encode soft statistical relations rather than hard logical rules.
+
+\subsection{Uncertainty- and Conflict-Aware Relation Refinement}
+\label{subsec:refinement}
+
+Given raw probabilities $p^0$ and uncertainties $u$, the relation network performs $T$ iterative refinement steps in probability space.  At step $t$, let $p=p^t$.  For each source concept $i$ and target concept $j$, the three relation residuals are
+\begin{align}
+    e^{\mathrm{co}}_{ij} &= p_i-p_j,\\
+    e^{\mathrm{imp}}_{ij} &= \mathrm{ReLU}(p_i-p_j),\\
+    e^{\mathrm{exc}}_{ij} &= \mathrm{ReLU}(p_i+p_j-1).
+\end{align}
+The implication residual is positive only when $i\Rightarrow j$ is violated, and the exclusion residual is positive only when both concepts are too active.
+
+\paragraph{Source gate.}
+Not every concept should be trusted as a message source.  A concept with high uncertainty or strong outgoing conflicts should have reduced influence.  The source conflict score is the normalized relation-weighted outgoing violation:
+\begin{equation}
+    q_i =
+    \frac{
+    \sum_j
+    A^{\mathrm{co}}_{ij}|e^{\mathrm{co}}_{ij}|
+    +
+    A^{\mathrm{imp}}_{ij}e^{\mathrm{imp}}_{ij}
+    +
+    A^{\mathrm{exc}}_{ij}e^{\mathrm{exc}}_{ij}
+    }
+    {
+    \sum_j
+    A^{\mathrm{co}}_{ij}
+    +
+    A^{\mathrm{imp}}_{ij}
+    +
+    A^{\mathrm{exc}}_{ij}
+    + \epsilon
+    }.
+\end{equation}
+The source gate is
+\begin{equation}
+    s_i = (1-u_i)\,\sigma(-\gamma_s q_i + b_s).
+\end{equation}
+The multiplicative factor $(1-u_i)$ acts as a hard reliability ceiling: highly uncertain sources cannot dominate the refinement even if the learned bias is favorable.
+
+\paragraph{Relation messages.}
+For each target $j$, relation messages are normalized over incoming sources:
+\begin{align}
+    \Delta^{\mathrm{co}}_j
+    &=
+    \frac{\sum_i A^{\mathrm{co}}_{ij}s_i(p_i-p_j)}
+    {\sum_i A^{\mathrm{co}}_{ij}s_i+\epsilon},\\
+    \Delta^{\mathrm{imp}}_j
+    &=
+    \frac{\sum_i A^{\mathrm{imp}}_{ij}s_i\mathrm{ReLU}(p_i-p_j)}
+    {\sum_i A^{\mathrm{imp}}_{ij}s_i+\epsilon},\\
+    \Delta^{\mathrm{exc}}_j
+    &=
+    -\frac{\sum_i A^{\mathrm{exc}}_{ij}s_i\mathrm{ReLU}(p_i+p_j-1)}
+    {\sum_i A^{\mathrm{exc}}_{ij}s_i+\epsilon}.
+\end{align}
+Co-occurrence pulls the target toward reliable neighbors, implication raises a target when a reliable antecedent is active, and exclusion decreases a target when it conflicts with reliable active neighbors.
+
+\paragraph{Receiver gate.}
+The receiver gate decides whether the target concept is allowed to move.  We compute a neighborhood-disagreement score $d_j$ by first forming relation-specific neighbor beliefs and then comparing them with $p_j$.  Co-occurrence neighbors vote for $p_j\approx p_i$, implication neighbors vote for a lower bound $p_j\geq p_i$, and exclusion neighbors vote for an upper bound $p_j\leq 1-p_i$.  The receiver gate is
+\begin{equation}
+    r_j =
+    \sigma\left(
+    \gamma_u u_j
+    + \gamma_v v_j
+    + \gamma_d d_j
+    + b_r
+    \right),
+    \qquad
+    v_j =
+    |\Delta^{\mathrm{co}}_j|
+    +|\Delta^{\mathrm{imp}}_j|
+    +|\Delta^{\mathrm{exc}}_j|.
+\end{equation}
+Therefore, uncertain targets, targets with direct relation violations, and low-uncertainty outliers that disagree with their neighborhood are easier to refine.
+
+\paragraph{Probability-space update.}
+The total update is a per-target weighted sum of the three relation messages:
+\begin{equation}
+    \Delta_j =
+    \lambda^{\mathrm{co}}_j\Delta^{\mathrm{co}}_j
+    +
+    \lambda^{\mathrm{imp}}_j\Delta^{\mathrm{imp}}_j
+    +
+    \lambda^{\mathrm{exc}}_j\Delta^{\mathrm{exc}}_j,
+\end{equation}
+where the $\lambda$ values are positive learned per-target relation strengths.  The concept probability is updated as
+\begin{equation}
+    p^{t+1}_j =
+    \mathrm{clip}\left(
+    p^t_j + \eta r_j \Delta_j,\epsilon,1-\epsilon
+    \right),
+\end{equation}
+where $\eta>0$ is a learned update scale.  In our experiments $T=5$ refinement steps and the initial update scale is $0.5$.
+
+\paragraph{Anchor gate.}
+After the iterative refinement, ReCBM applies a final anchor gate to avoid unnecessary drift of reliable inputs.  Let $d^0_j$ and $\rho^0_j$ denote the initial neighborhood disagreement and incoming neighbor support, and let $r^T_j$ be the final receiver gate.  The anchor gate is
+\begin{equation}
+    a_j =
+    \sigma\left(
+    \gamma_c(1-u_j)
+    - \gamma_a d^0_j
+    + \gamma_\rho \mathrm{ReLU}(\tau-\rho^0_j)
+    - \gamma_r r^T_j
+    + b_a
+    \right).
+\end{equation}
+The final refined concept is
+\begin{equation}
+    p^R_j = a_j p^0_j + (1-a_j)p^T_j.
+\end{equation}
+Thus, confident and initially relation-consistent concepts are preserved, while uncertain or relation-inconsistent concepts are released for correction.
+
+\subsection{Training Objective}
+\label{subsec:training}
+
+Training uses two stages.  In Stage 1, we train the visual concept predictor and the raw task head $h_1$ while keeping the relation network and refined head frozen.  The Stage-1 loss is
+\begin{equation}
+    \mathcal{L}_{1}
+    =
+    \lambda_c(\mathcal{L}_{\mathrm{concept}}+\lambda_{\mathrm{KL}}\mathcal{L}_{\mathrm{KL}})
+    +
+    \lambda_y \mathrm{CE}(h_1(p^0),y)
+    +
+    \lambda_{\mathrm{AU}}\mathcal{L}_{\mathrm{AU}}.
+\end{equation}
+The KL weight is linearly ramped over the first 10 epochs.
+
+At the Stage-1/Stage-2 boundary, the refined task head $h_2$ is initialized from the trained raw task head $h_1$.  In Stage 2, the current experiments freeze the visual concept predictor and train the relation path and task heads.  The Stage-2 loss is
+\begin{align}
+    \mathcal{L}_{2}
+    =&\;
+    \lambda_y \mathrm{CE}(h_2(p^R),y)
+    +
+    \lambda_{h_1}\mathrm{CE}(h_1(p^R),y)
+    +
+    \lambda_R \mathrm{BCE}(p^R,c)
+    \nonumber\\
+    &+
+    \lambda_{\mathrm{rel}}
+    \left(
+    \mathcal{L}_{\mathrm{co}}
+    +
+    \mathcal{L}_{\mathrm{imp}}
+    +
+    \mathcal{L}_{\mathrm{exc}}
+    \right)
+    +
+    \lambda_{\mathrm{cons}}\|p^R-p^0\|_1
+    +
+    \lambda_{\mathrm{logic}}\mathcal{L}_{\mathrm{logic}}.
+\end{align}
+The relation regularizers penalize violations on the refined concepts:
+\begin{align}
+    \mathcal{L}_{\mathrm{co}} &=
+    \mathbb{E}_{i,j}
+    \left[A^{\mathrm{co}}_{ij}(p^R_i-p^R_j)^2\right],\\
+    \mathcal{L}_{\mathrm{imp}} &=
+    \mathbb{E}_{i,j}
+    \left[A^{\mathrm{imp}}_{ij}\mathrm{ReLU}(p^R_i-p^R_j)^2\right],\\
+    \mathcal{L}_{\mathrm{exc}} &=
+    \mathbb{E}_{i,j}
+    \left[A^{\mathrm{exc}}_{ij}\mathrm{ReLU}(p^R_i+p^R_j-1)^2\right].
+\end{align}
+When the relation matrices are trainable, the logic loss discourages incompatible relation assignments:
+\begin{equation}
+    \mathcal{L}_{\mathrm{logic}}
+    =
+    \mathbb{E}[A^{\mathrm{co}}A^{\mathrm{exc}}]
+    +
+    \mathbb{E}[(A^{\mathrm{imp}}+A^{\mathrm{imp}\top})A^{\mathrm{exc}}]
+    +
+    \mathbb{E}[A^{\mathrm{imp}}A^{\mathrm{imp}\top}(1-A^{\mathrm{co}})].
+\end{equation}
+In the current configuration, the relation matrices are frozen after initialization, so this term is inactive.
+
+\paragraph{Train-time concept intervention.}
+During task-loss computation, we apply stochastic concept intervention with probability $p_{\mathrm{int}}=0.3$ per concept.  Intervened concept probabilities are replaced by the ground-truth concept values, and their uncertainty is set to $0.01$.  This exposes the relation module and task heads to partially corrected concept states and makes the refinement path compatible with test-time intervention protocols.
+
+\subsection{Experimental Protocol}
+\label{subsec:experimental_protocol}
+
+We evaluate ReCBM and the frozen relation module on datasets with binary concept annotations.  The main configurations are:
+\begin{itemize}
+    \item \textbf{WBC/PBC}: 24 concepts and 5 cell-type classes, image size $224$, batch size $64$.
+    \item \textbf{SkinCon/F17k}: 48 concepts and 2 classes, image size $224$, batch size $64$.
+    \item \textbf{CheXpert}: 13 selected radiological concepts and 2 classes, image size $299$, batch size $128$.
+    \item \textbf{CUB}: 112 concepts and 200 classes, image size $224$, batch size $64$.
+\end{itemize}
+Unless otherwise specified, the backbone is ResNet-34, optimization uses AdamW with weight decay $5\times 10^{-6}$, Stage 1 lasts 50 epochs, and the total training budget is 100 epochs.  For WBC and SkinCon, both $lr_f$ and $lr_g$ are $5\times 10^{-4}$; for CheXpert, both are $10^{-2}$.  The relation path optimizer uses half of $lr_g$.  Cosine annealing schedulers are used for the concept predictor, raw task head, and relation path.  Runs use seed 42 and deterministic CUDA settings when available.
+
+\paragraph{Oracle task-head initialization.}
+Before ReCBM training, we train an auxiliary oracle task head from ground-truth concepts to labels.  This head uses the same architecture as $h_1$ and is selected by validation accuracy.  Its weights initialize $h_1$ at the beginning of ReCBM training, providing a stable concept-to-label mapping before the visual concept predictor is trained.
+
+\paragraph{Native ReCBM evaluation.}
+For the trained ReCBM checkpoint, we report concept accuracy/F1 and task accuracy/F1 for raw concepts $p^0$, clean refined concepts $p^R$, corrupted concepts, and corrupted-then-refined concepts.  We also record masked transition rates, including the rate at which corrupted concepts move from wrong to correct and from correct to wrong after refinement.
+
+\paragraph{Corruption and missingness sweeps.}
+To test repair ability, we corrupt a random fraction $r$ of concept entries.  For hard-flip corruption, selected probabilities are forced across the decision boundary: values $\geq 0.5$ are set to 0 and values $<0.5$ are set to 1 in the frozen-plugin experiments; the native ReCBM hard mode uses boundary-crossing soft values $0.1$ and $0.9$.  For invert-flip corruption, selected values are replaced by $1-p$.  For missingness, selected values are set to $0.5$.  Corrupted entries are assigned high uncertainty, typically $0.95$.  We sweep
+\begin{equation}
+    r \in \{0.0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9\}.
+\end{equation}
+
+\paragraph{Concept and uncertainty interventions.}
+We evaluate two forms of test-time intervention.  Concept intervention selects candidate wrong concepts and replaces an increasing fraction with ground truth; intervened concepts have uncertainty locked to $0.0$.  Uncertainty intervention does not change the concept probability.  Instead, it increases uncertainty for wrong low-uncertainty concepts and decreases uncertainty for correct high-uncertainty concepts.  The intervention ratio is swept over
+\begin{equation}
+    \{0.0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0\}.
+\end{equation}
+The thresholds used in the current scripts are $0.2$ for wrong-low-uncertainty concepts and $0.8$ for correct-high-uncertainty concepts.  The target uncertainty values are $1.0$ for wrong concepts and $0.0$ for correct concepts.
+
+\paragraph{Recovery intervention.}
+Recovery experiments first construct a damaged concept state, usually with corruption ratio $0.3$, and then apply either concept intervention or uncertainty intervention.  This separates the ability of the relation module to repair synthetic damage from its ability to exploit additional oracle information.
+
+\paragraph{Frozen relation-plugin evaluation.}
+To test whether the learned ReCBM relation mechanism is model-agnostic, we freeze the trained ReCBM relation network and attach it after external CBM-style baselines.  Given a baseline concept prediction $\tilde{p}$ and uncertainty $\tilde{u}$, the plugin computes
+\begin{equation}
+    \tilde{p}^{R} = \mathrm{RelationNet}(\tilde{p},\tilde{u}).
+\end{equation}
+If the baseline provides uncertainty, we use it; otherwise, we use normalized Bernoulli entropy
+\begin{equation}
+    \tilde{u}_i =
+    -\frac{
+    \tilde{p}_i\log \tilde{p}_i
+    +(1-\tilde{p}_i)\log(1-\tilde{p}_i)
+    }{\log 2}.
+\end{equation}
+The plugin is evaluated with the baseline's own concept-to-task head, so any improvement comes from relation-based concept repair rather than retraining the task classifier.  We test the plugin on joint CBM, independent CBM, CEM, ProbCBM, and ECBM.  The independent CBM baseline is trained in two stages: first $x\mapsto c$ for 100 epochs selected by validation concept F1, then a frozen-concept $c\mapsto y$ head for 100 epochs selected by validation task accuracy.
+

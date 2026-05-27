@@ -1,0 +1,13 @@
+{
+  "method": "ecbm",
+  "exp_name": "chexpert",
+  "dataset": "chexpert",
+  "checkpoint": "last.pt",
+  "inference": "official_gradient_inference",
+  "metrics": {
+    "c_acc": 0.8320184350013733,
+    "c_f1": 0.5877591371536255,
+    "y_acc": 0.8205128205128205,
+    "y_f1": 0.6953125
+  }
+}

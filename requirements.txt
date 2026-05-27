@@ -1,0 +1,8 @@
+pandas
+tqdm
+pytorch_lightning
+scikit-learn
+wandb
+torch
+torchvision
+pyyaml

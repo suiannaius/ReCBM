@@ -1,0 +1,12 @@
+{
+  "method": "ecbm",
+  "exp_name": "chexpert",
+  "dataset": "chexpert",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.8323471546173096,
+    "c_f1": 0.5877494812011719,
+    "y_acc": 0.7948717948717948,
+    "y_f1": 0.7280387409200968
+  }
+}

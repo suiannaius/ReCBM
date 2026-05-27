@@ -1,0 +1,13 @@
+{
+  "method": "jcbm",
+  "exp_name": "skin",
+  "dataset": "skincon",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.918374240398407,
+    "c_f1": 0.6333919763565063,
+    "y_acc": 0.8469945355191257,
+    "y_f1": 0.846218487394958
+  }
+}

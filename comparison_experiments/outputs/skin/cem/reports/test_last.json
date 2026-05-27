@@ -1,0 +1,12 @@
+{
+  "method": "cem",
+  "exp_name": "skin",
+  "dataset": "skincon",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.93636155128479,
+    "c_f1": 0.6361302137374878,
+    "y_acc": 0.7868852459016393,
+    "y_f1": 0.7864771877337322
+  }
+}

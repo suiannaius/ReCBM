@@ -1,0 +1,13 @@
+{
+  "method": "probcbm",
+  "exp_name": "chexpert",
+  "dataset": "chexpert",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.8510847687721252,
+    "c_f1": 0.6348860263824463,
+    "y_acc": 0.8418803418803419,
+    "y_f1": 0.6063650829734031
+  }
+}

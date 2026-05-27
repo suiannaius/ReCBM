@@ -1,0 +1,23 @@
+{
+  "experiment": "relation_plugin_corruption",
+  "method": "cbm",
+  "corruption": "missing",
+  "corruption_ratio": 0.0,
+  "split": "test",
+  "runtime_seconds": 3.753951264778152,
+  "summary": {
+    "actual_corruption_ratio": 0.0,
+    "baseline": {
+      "concept_acc": 0.9464936256408691,
+      "concept_f1": 0.6640874743461609,
+      "y_acc": 0.7759562841530054,
+      "y_f1": 0.7697689404400258
+    },
+    "plugin_relation": {
+      "concept_acc": 0.937272310256958,
+      "concept_f1": 0.6365954279899597,
+      "y_acc": 0.639344262295082,
+      "y_f1": 0.5754358830146231
+    }
+  }
+}

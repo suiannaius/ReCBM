@@ -1,0 +1,13 @@
+{
+  "method": "ecbm",
+  "exp_name": "skin",
+  "dataset": "skincon",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_loss",
+  "metrics": {
+    "c_acc": 0.9522995948791504,
+    "c_f1": 0.690877377986908,
+    "y_acc": 0.6229508196721312,
+    "y_f1": 0.6200463394818403
+  }
+}

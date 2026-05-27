@@ -1,0 +1,19 @@
+extends: configs/default.yaml
+
+exp_name: cub112_0509_v1
+
+model:
+  A_init_path: ./A_inits/cub112_Ainit.pt
+
+data:
+  dataset: cub_112
+  data_dir: ./Datasets/CUB_processed_112
+  batch_size: 64
+  num_workers: 4
+  img_size: 224
+  img_mean: [0.5, 0.5, 0.5]
+  img_std: [2.0, 2.0, 2.0]
+  n_concepts: 112
+  n_classes: 200
+
+script: CUDA_VISIBLE_DEVICES=3 python main.py --configs configs/cub_112.yaml

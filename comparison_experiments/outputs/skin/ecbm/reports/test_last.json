@@ -1,0 +1,12 @@
+{
+  "method": "ecbm",
+  "exp_name": "skin",
+  "dataset": "skincon",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.951958179473877,
+    "c_f1": 0.7242071628570557,
+    "y_acc": 0.7158469945355191,
+    "y_f1": 0.7157706093189964
+  }
+}

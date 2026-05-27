@@ -1,0 +1,13 @@
+{
+  "method": "jcbm",
+  "exp_name": "wbc",
+  "dataset": "wbcatt",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.9316446781158447,
+    "c_f1": 0.8838706612586975,
+    "y_acc": 0.995159728944821,
+    "y_f1": 0.9932405752336428
+  }
+}

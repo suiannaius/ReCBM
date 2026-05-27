@@ -1,0 +1,13 @@
+{
+  "method": "cem",
+  "exp_name": "chexpert",
+  "dataset": "chexpert",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.8211702108383179,
+    "c_f1": 0.5643765926361084,
+    "y_acc": 0.8717948717948718,
+    "y_f1": 0.7132352941176471
+  }
+}

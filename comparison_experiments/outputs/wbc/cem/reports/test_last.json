@@ -1,0 +1,12 @@
+{
+  "method": "cem",
+  "exp_name": "wbc_v3",
+  "dataset": "wbcatt",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.9554157257080078,
+    "c_f1": 0.9127539992332458,
+    "y_acc": 0.9929009357857373,
+    "y_f1": 0.9897390770750849
+  }
+}

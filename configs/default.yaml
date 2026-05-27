@@ -1,0 +1,65 @@
+# general configs
+project_name: concept_relation_finder
+exp_name: experiment
+seed: 42
+device: 0
+
+model:
+  arch: crf
+  backbone: resnet34
+  l1: 256
+  l2: 256
+  use_not: true
+  use_skip: true
+  temperature: 1
+  annealing_steps: 10
+  
+  init_update_scale: 0.5
+  num_refine_steps: 5
+  stage1_epochs: 70
+
+  freeze_relation_network_stage2: false
+  freeze_raw_task_head_stage2: false
+  train_raw_task_loss_stage2: true
+  coef_raw_task_stage2: 1.0
+  initialize_refined_head_from_raw_head: true
+  train_time_intervention: false
+  p_int: 0.3
+  intervention_uncertainty_value: 0.01
+
+  trainable_A: false
+  learnable_update_scale: true
+  freeze_pre_concept_model: true
+
+  l2_weight: 5.0e-6
+  coef_kl: 1.0
+  coef_cocnept_loss: 2.0
+  coef_refined_concept: 5.0
+  coef_task_loss: 1.0
+  coef_refined_h1_task: 1.0
+  relation_weight: 1.0
+  coef_consistency: 0.0
+  coef_logic: 0.1
+  coef_au: 1.0
+
+
+# logger configs
+log:
+  logger: wandb
+  save_dir: ./logs
+  log_every_n_steps: 10
+  val_every_n_epoch: 1
+
+# checkpoint saving
+ckpt:
+  saving: true
+  save_dir: ./checkpoints
+
+xlxs:
+  save_dir: ./xlxs
+# opt configs
+opt:
+  optimizer: adamw
+  lr_f: 5.0e-4
+  lr_g: 5.0e-4
+  max_epochs: 100
