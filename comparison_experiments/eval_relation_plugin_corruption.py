@@ -26,13 +26,14 @@ from comparison_experiments.models.cbm import StandardCBM
 from comparison_experiments.models.cem import ConceptEmbeddingModel
 from comparison_experiments.models.ecbm import OfficialECBM
 from comparison_experiments.models.probcbm import ProbCBM
+from comparison_experiments.models.scbm import SCBM
 
 
 def parse_args():
     p = argparse.ArgumentParser(
         "Evaluate a frozen ReCBM relation network as a plug-and-play repair module for trained baselines."
     )
-    p.add_argument("--method", default=None, choices=["cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm"])
+    p.add_argument("--method", default=None, choices=["cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm", "scbm"])
     p.add_argument("--methods", type=str, default=None, help="Comma-separated methods to run sequentially, e.g. cbm,jcbm,indcbm,cem,probcbm,ecbm.")
     p.add_argument("--baseline-ckpt", default=None)
     p.add_argument(
@@ -137,7 +138,7 @@ def run_methods(args, cfgs):
     methods = [item.strip() for item in args.methods.split(",") if item.strip()]
     if not methods:
         raise ValueError("--methods was provided but no valid methods were parsed.")
-    valid_methods = {"cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm"}
+    valid_methods = {"cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm", "scbm"}
     invalid = [method for method in methods if method not in valid_methods]
     if invalid:
         raise ValueError(f"Unknown methods in --methods: {invalid}")
@@ -257,6 +258,30 @@ def run_ratio_sweep(args, cfgs):
             if abs(ratio) < 1e-12:
                 shutil.copyfile(ratio_path, os.path.join(ratios_dir, ratio_filename))
 
+    # Clean baselines do not depend on the corruption ratio. SCBM/other stochastic
+    # heads can otherwise show tiny subprocess-to-subprocess drift across a sweep.
+    invariant_columns = {
+        "y_raw_h1_acc",
+        "y_raw_h1_f1",
+        "c_raw_acc",
+        "c_raw_f1",
+        "c_raw_refined_acc",
+        "c_raw_refined_f1",
+    }
+    if rows and header:
+        baseline = rows[0]
+        for col_idx, col_name in enumerate(["ratio", *header]):
+            if col_name in invariant_columns:
+                for row in rows[1:]:
+                    row[col_idx] = baseline[col_idx]
+    if ratio_results:
+        baseline_summary = ratio_results[0]["summary"]
+        for ratio_result in ratio_results[1:]:
+            for col_name in invariant_columns:
+                if col_name in baseline_summary and col_name in ratio_result["summary"]:
+                    ratio_result["summary"][col_name] = baseline_summary[col_name]
+
+
     sweep_path = f"{base_root}_sweep_table.tsv"
     ensure_parent_dir(sweep_path)
     with open(sweep_path, "w", encoding="utf-8") as f:
@@ -299,6 +324,18 @@ def build_baseline(method: str, cfgs, ckpt: Dict):
             n_samples_inference=int(protocol.get("n_samples_inference", 50)),
             intervention_prob=float(protocol.get("intervention_prob", 0.5)),
             vib_beta=float(protocol.get("vib_beta", 5e-5)),
+        )
+    elif method == "scbm":
+        model = SCBM(
+            cfgs,
+            cov_type=protocol.get("cov_type", "amortized"),
+            num_monte_carlo=int(protocol.get("num_monte_carlo", 50)),
+            concept_learning=protocol.get("concept_learning", "hard"),
+            straight_through=bool(protocol.get("straight_through", True)),
+            head_hidden_dim=protocol.get("head_hidden_dim"),
+            reg_precision=protocol.get("reg_precision"),
+            reg_weight=float(protocol.get("reg_weight", 1.0)),
+            total_epochs=int(protocol.get("total_epochs", 300)),
         )
     else:
         raise ValueError(method)
@@ -420,9 +457,35 @@ def probcbm_logits_from_prob(model, c_prob, out, replace_mask=None):
     return class_prob.log()
 
 
+def scbm_logits_from_prob(model, c_prob, out, replace_mask=None):
+    if out is None or "c_mcmc_prob" not in out:
+        return model.task_logits_from_concepts(c_prob)
+
+    native_c_prob = out["c_prob"]
+    no_replacements = replace_mask is None or not replace_mask.any()
+    if no_replacements and torch.allclose(c_prob, native_c_prob, atol=1e-6, rtol=1e-5):
+        return out["y_logits"]
+
+    native_mcmc_prob = out["c_mcmc_prob"]
+    native_mcmc_logits = out["c_mcmc_logits"]
+    if replace_mask is not None and replace_mask.any():
+        mcmc_prob = native_mcmc_prob.clone()
+        mcmc_logits = native_mcmc_logits.clone()
+        replacement = c_prob.unsqueeze(-1).expand_as(mcmc_prob).clamp(1e-6, 1.0 - 1e-6)
+        mask = replace_mask.unsqueeze(-1).expand_as(mcmc_prob)
+        mcmc_prob = torch.where(mask, replacement, mcmc_prob)
+        mcmc_logits = torch.where(mask, torch.logit(replacement), mcmc_logits)
+    else:
+        mcmc_prob = c_prob.unsqueeze(-1).expand_as(native_mcmc_prob).clamp(1e-6, 1.0 - 1e-6)
+        mcmc_logits = torch.logit(mcmc_prob)
+    return model.intervene(mcmc_prob, mcmc_logits)
+
+
 def task_logits_from_prob(model, method: str, c_prob, x=None, c_true=None, out=None, replace_mask=None, args=None):
     if method in {"cbm", "jcbm", "indcbm", "cem"}:
         return model.task_logits_from_concepts(c_prob, x=x, out=out)
+    if method == "scbm":
+        return scbm_logits_from_prob(model, c_prob, out, replace_mask=replace_mask)
     if method == "ecbm":
         if getattr(args, "ecbm_task_path", "concept_only") == "gradient_inference":
             return ecbm_gradient_logits_from_prob(model, c_prob, x, c_true, args)
@@ -602,11 +665,12 @@ def main():
             damaged_refined = refine(relation_model, damaged, damaged_uncertainty)
 
         clean_replace_mask = None
-        damaged_replace_mask = mask if args.method == "probcbm" else None
+        damaged_replace_mask = mask if args.method in {"probcbm", "scbm"} else None
+        damaged_refined_replace_mask = mask if args.method == "probcbm" else None
         y_clean = task_logits_from_prob(baseline, args.method, clean, x=x, c_true=c, out=out, replace_mask=clean_replace_mask, args=args)
         y_clean_refined = task_logits_from_prob(baseline, args.method, clean_refined, x=x, c_true=c, out=out, replace_mask=clean_replace_mask, args=args)
         y_damaged = task_logits_from_prob(baseline, args.method, damaged, x=x, c_true=c, out=out, replace_mask=damaged_replace_mask, args=args)
-        y_damaged_refined = task_logits_from_prob(baseline, args.method, damaged_refined, x=x, c_true=c, out=out, replace_mask=damaged_replace_mask, args=args)
+        y_damaged_refined = task_logits_from_prob(baseline, args.method, damaged_refined, x=x, c_true=c, out=out, replace_mask=damaged_refined_replace_mask, args=args)
         mode = mode_name(args.corruption)
         for key, value in [
             ("y", y), ("c", c), ("clean", clean), ("clean_refined", clean_refined),

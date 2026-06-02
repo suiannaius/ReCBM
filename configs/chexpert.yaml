@@ -6,11 +6,15 @@ model:
   A_init_path: ./A_inits/chexpert_Ainit.pt
   train_time_intervention: true
   oracle_task_head_init_path: checkpoints/oracle_task_heads/chexpert_task_head.pt
+  
+  init_update_scale: 0.8
+  num_refine_steps: 8
 
 data:
   data_dir: /data_nas/chexpert
+  metadata_dir: ./Datasets/chexpert
   dataset: chexpert
-  batch_size: 128
+  batch_size: 192
   img_size: 299
   img_mean: [0.485, 0.456, 0.406]
   img_std: [0.229, 0.224, 0.225]
@@ -18,6 +22,7 @@ data:
   n_classes: 2
   label_col: No Finding
   filter_uncertain_splits: [train, valid, test]
+  deduplicate_patient_images: true
   num_workers: 4
 
 selected_concepts: ['Enlarged Cardiomediastinum', 'Cardiomegaly', 'Lung Opacity', 'Lung Lesion', 'Edema', 'Consolidation', 'Pneumonia', 'Atelectasis', 'Pneumothorax', 'Pleural Effusion', 'Pleural Other', 'Fracture', 'Support Devices']

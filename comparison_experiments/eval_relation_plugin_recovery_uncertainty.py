@@ -141,7 +141,7 @@ def run_methods(args):
     methods = [item.strip() for item in args.methods.split(",") if item.strip()]
     if not methods:
         raise ValueError("--methods was provided but no valid methods were parsed.")
-    valid_methods = {"cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm"}
+    valid_methods = {"cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm", "scbm"}
     invalid = [method for method in methods if method not in valid_methods]
     if invalid:
         raise ValueError(f"Unknown methods in --methods: {invalid}")
@@ -164,7 +164,7 @@ def run_methods(args):
 
 def parse_args():
     p = argparse.ArgumentParser("Recovery uncertainty intervention for comparison baselines + plugin relation network")
-    p.add_argument("--method", default=None, choices=["cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm"])
+    p.add_argument("--method", default=None, choices=["cbm", "jcbm", "indcbm", "cem", "ecbm", "probcbm", "scbm"])
     p.add_argument("--methods", type=str, default=None, help="Comma-separated methods to run sequentially, e.g. cbm,jcbm,indcbm,cem,probcbm,ecbm.")
     p.add_argument("--baseline-ckpt", default=None)
     p.add_argument(

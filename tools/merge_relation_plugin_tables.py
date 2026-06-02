@@ -10,6 +10,7 @@ MODEL_ORDER = [
     ("cem", "CEM"),
     ("probcbm", "ProbCBM"),
     ("ecbm", "ECBM"),
+    ("scbm", "SCBM"),
 ]
 
 

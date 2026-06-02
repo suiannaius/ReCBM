@@ -57,19 +57,21 @@ class CheXpertDataModule(pl.LightningDataModule):
     def __init__(self, cfgs):
         super().__init__()
         self.data_dir = Path(cfgs.data.data_dir)
+        self.metadata_dir = Path(getattr(cfgs.data, "metadata_dir", self.data_dir))
         self.n_classes = int(cfgs.data.n_classes)
         self.concept_list = list(cfgs.selected_concepts)
         self.n_concepts = len(self.concept_list)
         self.selected_concepts = self.concept_list
-        self.classes = ["Finding", "No Finding"]
+        self.label_col = getattr(cfgs.data, "label_col", "No Finding")
+        self.classes = [f"No {self.label_col}", self.label_col]
         self.batch_size = int(cfgs.data.batch_size)
         self.num_workers = int(getattr(cfgs.data, "num_workers", 4))
-        self.label_col = getattr(cfgs.data, "label_col", "No Finding")
         self.filter_uncertain_splits = set(getattr(cfgs.data, "filter_uncertain_splits", ["train", "valid", "test"]))
+        self.deduplicate_patient_images = bool(getattr(cfgs.data, "deduplicate_patient_images", False))
 
-        self.train_df_raw = pd.read_csv(self.data_dir / "train.csv")
-        self.valid_df_raw = pd.read_csv(self.data_dir / "valid.csv")
-        test_csv = self.data_dir / "test.csv"
+        self.train_df_raw = pd.read_csv(self.metadata_dir / "train.csv")
+        self.valid_df_raw = pd.read_csv(self.metadata_dir / "valid.csv")
+        test_csv = self.metadata_dir / "test.csv"
         self.test_df_raw = pd.read_csv(test_csv) if test_csv.exists() else self.valid_df_raw.copy()
 
         self.aug_transform = transforms.Compose([
@@ -89,8 +91,25 @@ class CheXpertDataModule(pl.LightningDataModule):
         ])
 
     def _uncertain_mask(self, df):
-        concept_values = df[self.concept_list].apply(pd.to_numeric, errors="coerce")
-        return concept_values.eq(-1).any(axis=1)
+        supervised_cols = list(dict.fromkeys([self.label_col, *self.concept_list]))
+        missing = [col for col in supervised_cols if col not in df.columns]
+        if missing:
+            raise KeyError(f"CheXpert supervised columns not found: {missing}")
+        values = df[supervised_cols].apply(pd.to_numeric, errors="coerce")
+        return values.eq(-1).any(axis=1)
+
+    def _patient_ids(self, df):
+        patient_ids = df["Path"].astype(str).str.extract(r"(patient\d+)", expand=False)
+        if patient_ids.isna().any():
+            bad_path = df.loc[patient_ids.isna(), "Path"].iloc[0]
+            raise ValueError(f"Could not parse CheXpert patient id from Path={bad_path}")
+        return patient_ids
+
+    def _deduplicate_by_patient(self, df):
+        if df.empty:
+            return df
+        patient_ids = self._patient_ids(df)
+        return df.loc[~patient_ids.duplicated()].copy()
 
     def _prepare_split_df(self, df, split):
         df = df.copy()
@@ -98,9 +117,14 @@ class CheXpertDataModule(pl.LightningDataModule):
         uncertain_df = df[uncertain_mask].copy()
         if split in self.filter_uncertain_splits:
             df = df[~uncertain_mask].copy()
+        before_dedup = len(df)
+        if self.deduplicate_patient_images:
+            df = self._deduplicate_by_patient(df)
+        dedup_removed = before_dedup - len(df)
         print(
             f"[CheXpertDataModule] split={split} total={len(uncertain_mask)} "
-            f"uncertain={int(uncertain_mask.sum())} used={len(df)}",
+            f"uncertain={int(uncertain_mask.sum())} "
+            f"dedup_removed={dedup_removed} used={len(df)}",
             flush=True,
         )
         return df, uncertain_df

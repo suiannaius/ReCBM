@@ -15,7 +15,7 @@ TSV_ROOTS = [
     ROOT / "comparison_experiments" / "eval_results",
     ROOT / "comparison_experiments" / "outputs",
 ]
-PLOT_DATASETS = ("skin", "wbc", "chexpert")
+PLOT_DATASETS = ("skin", "wbc", "chexpert", "cub112")
 
 COLUMNS = {
     1: "ratio",
@@ -236,6 +236,7 @@ def normalize_dataset_name(value):
     aliases = {
         "skincon": "skin",
         "wbcatt": "wbc",
+        "cub_112": "cub112",
     }
     return aliases.get(value, value)
 
@@ -522,7 +523,16 @@ EXPERIMENT_LABEL = {
 
 
 def pretty_model_name(model):
-    labels = {"cbm": "CBM", "jcbm": "jCBM", "indcbm": "IndCBM", "cem": "CEM", "probcbm": "ProbCBM", "ecbm": "ECBM", "recbm": "ReCBM"}
+    labels = {
+        "cbm": "CBM",
+        "jcbm": "jCBM",
+        "indcbm": "IndCBM",
+        "cem": "CEM",
+        "probcbm": "ProbCBM",
+        "scbm": "SCBM",
+        "ecbm": "ECBM",
+        "recbm": "ReCBM",
+    }
     return labels.get(str(model).lower(), str(model))
 
 
@@ -613,6 +623,27 @@ def plot_series(ax, df, column, *, label, color, marker):
     )
 
 
+def plot_dashed_series(ax, df, column, *, label, color, marker):
+    ax.plot(
+        df["ratio"],
+        df[column],
+        marker=marker,
+        markersize=MARKER_SIZE,
+        linewidth=CLEAN_LINE_WIDTH,
+        linestyle="--",
+        color=color,
+        alpha=0.9,
+        label=label,
+    )
+
+
+def choose_first_existing(df, *columns):
+    for column in columns:
+        if column in df.columns:
+            return column
+    raise KeyError(f"None of these columns exist: {columns}")
+
+
 def plot_required_two_panel(df, filename_prefix=""):
     df = df.sort_values("ratio").reset_index(drop=True)
     x = df["ratio"].values
@@ -630,36 +661,45 @@ def plot_required_two_panel(df, filename_prefix=""):
     fig, axes = plt.subplots(1, 2, figsize=(5.6, 2.45), constrained_layout=False)
     fig.suptitle(make_title(df), x=0.51, y=1.02, fontsize=10, fontweight="bold")
 
+    concept_mode = "c" if corruption_type in {"intervention_concept", "recovery_concept"} else "u"
+    if concept_mode == "c":
+        y_intervened_col = "y_raw_intervene_on_c_refined_h1_acc" if is_comparison else choose_first_existing(
+            df, "y_raw_intervene_on_c_refined_h2_acc", "y_raw_intervene_on_c_refined_h1_acc"
+        )
+        c_intervened_col = "c_raw_intervene_on_c_refined_f1"
+    else:
+        y_intervened_col = "y_raw_intervene_on_u_refined_h1_acc" if is_comparison else choose_first_existing(
+            df, "y_raw_intervene_on_u_refined_h2_acc", "y_raw_intervene_on_u_refined_h1_acc"
+        )
+        c_intervened_col = "c_raw_intervene_on_u_refined_f1"
+
     ax = axes[0]
     if corruption_type in {"flip", "missing"}:
-        ax.fill_between(x, df["y_raw_corrupted_h1_acc"].values, df["y_raw_corrupted_refined_h1_acc"].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_constant_baseline(ax, df, "y_raw_h1_acc", label="Raw $h_1$")
-        plot_series(ax, df, "y_raw_corrupted_h1_acc", label="Corrupted $h_1$", color=COL_CORRUPTED, marker="o")
-        plot_series(ax, df, "y_raw_corrupted_refined_h1_acc", label="Corrupted refined $h_1$", color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_h1_acc"], df["y_raw_corrupted_h1_acc"], df["y_raw_corrupted_refined_h1_acc"]]
-    elif corruption_type in {"intervention_concept", "recovery_concept"} and is_comparison:
-        ax.fill_between(x, df["y_raw_refined_h1_acc"].values, df["y_raw_intervene_on_c_refined_h1_acc"].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_constant_baseline(ax, df, "y_raw_refined_h1_acc", label="Raw refined")
-        plot_series(ax, df, "y_raw_intervene_on_c_refined_h1_acc", label="Intervened refined", color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_refined_h1_acc"], df["y_raw_intervene_on_c_refined_h1_acc"]]
-    elif corruption_type in {"intervention_concept", "recovery_concept"}:
-        ax.fill_between(x, df["y_raw_h1_acc"].values, df["y_raw_intervene_on_c_refined_h1_acc"].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_constant_baseline(ax, df, "y_raw_h1_acc", label="Raw $h_1$", color=COL_CLEAN)
-        plot_constant_baseline(ax, df, "y_raw_refined_h1_acc", label="Raw refined $h_1$", color=COL_REF_H1)
-        plot_series(ax, df, "y_raw_intervene_on_c_h1_acc", label="Intervened $h_1$", color=COL_CORRUPTED, marker="o")
-        plot_series(ax, df, "y_raw_intervene_on_c_refined_h1_acc", label="Intervened refined $h_1$", color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_h1_acc"], df["y_raw_refined_h1_acc"], df["y_raw_intervene_on_c_h1_acc"], df["y_raw_intervene_on_c_refined_h1_acc"]]
-    elif is_comparison:
-        ax.fill_between(x, df["y_raw_refined_h1_acc"].values, df["y_raw_intervene_on_u_refined_h1_acc"].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_constant_baseline(ax, df, "y_raw_refined_h1_acc", label="Raw refined")
-        plot_series(ax, df, "y_raw_intervene_on_u_refined_h1_acc", label="Intervened refined", color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_refined_h1_acc"], df["y_raw_intervene_on_u_refined_h1_acc"]]
+        refined_col = "y_raw_corrupted_refined_h1_acc" if is_comparison else choose_first_existing(
+            df, "y_raw_corrupted_refined_h2_acc", "y_raw_corrupted_refined_h1_acc"
+        )
+        refined_label = "Corrupted refined" if is_comparison else (
+            "Corrupted refined $h_2$" if refined_col.endswith("h2_acc") else "Corrupted refined $h_1$"
+        )
+        ax.fill_between(x, df["y_raw_corrupted_h1_acc"].values, df[refined_col].values, color=COL_FILL, alpha=0.14, linewidth=0)
+        plot_dashed_series(ax, df, "y_raw_corrupted_h1_acc", label="Corrupted $h_1$", color=COL_CORRUPTED, marker="o")
+        plot_series(ax, df, refined_col, label=refined_label, color=COL_REF_H1, marker="s")
+        task_series = [df["y_raw_corrupted_h1_acc"], df[refined_col]]
     else:
-        ax.fill_between(x, df["y_raw_refined_h1_acc"].values, df["y_raw_intervene_on_u_refined_h1_acc"].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_constant_baseline(ax, df, "y_raw_h1_acc", label="Raw $h_1$", color=COL_CLEAN)
-        plot_constant_baseline(ax, df, "y_raw_refined_h1_acc", label="Raw refined $h_1$", color=COL_REF_H1)
-        plot_series(ax, df, "y_raw_intervene_on_u_refined_h1_acc", label="Intervened refined $h_1$", color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_h1_acc"], df["y_raw_refined_h1_acc"], df["y_raw_intervene_on_u_refined_h1_acc"]]
+        if is_comparison:
+            baseline_col = "y_raw_refined_h1_acc"
+            baseline_label = "Initial refined"
+        else:
+            baseline_col = "y_raw_h1_acc"
+            baseline_label = "Initial $h_1$"
+        refined_label = "Intervened refined" if is_comparison else (
+            "Intervened refined $h_2$" if y_intervened_col.endswith("h2_acc") else "Intervened refined $h_1$"
+        )
+        baseline = first_valid(df[baseline_col])
+        ax.fill_between(x, np.full_like(x, baseline, dtype=float), df[y_intervened_col].values, color=COL_FILL, alpha=0.14, linewidth=0)
+        plot_constant_baseline(ax, df, baseline_col, label=baseline_label, color=COL_CORRUPTED)
+        plot_series(ax, df, y_intervened_col, label=refined_label, color=COL_REF_H1, marker="s")
+        task_series = [df[baseline_col], df[y_intervened_col]]
     ax.set_xlabel(xlabel)
     ax.set_ylabel("Task accuracy")
     ax.set_ylim(y_min_for(*task_series), 1.03)
@@ -670,33 +710,21 @@ def plot_required_two_panel(df, filename_prefix=""):
     ax = axes[1]
     if corruption_type in {"flip", "missing"}:
         ax.fill_between(x, df["c_raw_corrupted_f1"].values, df["c_raw_corrupted_refined_f1"].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
-        plot_constant_baseline(ax, df, "c_raw_f1", label="Raw concepts")
-        plot_series(ax, df, "c_raw_corrupted_f1", label="Corrupted concepts", color=COL_CORRUPTED, marker="o")
+        plot_dashed_series(ax, df, "c_raw_corrupted_f1", label="Corrupted concepts", color=COL_CORRUPTED, marker="o")
         plot_series(ax, df, "c_raw_corrupted_refined_f1", label="Corrupted refined concepts", color=COL_CONCEPT, marker="D")
-        concept_series = [df["c_raw_f1"], df["c_raw_corrupted_f1"], df["c_raw_corrupted_refined_f1"]]
-    elif corruption_type in {"intervention_concept", "recovery_concept"} and is_comparison:
-        ax.fill_between(x, df["c_raw_refined_f1"].values, df["c_raw_intervene_on_c_refined_f1"].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
-        plot_constant_baseline(ax, df, "c_raw_refined_f1", label="Raw refined concepts")
-        plot_series(ax, df, "c_raw_intervene_on_c_refined_f1", label="Intervened refined concepts", color=COL_CONCEPT, marker="D")
-        concept_series = [df["c_raw_refined_f1"], df["c_raw_intervene_on_c_refined_f1"]]
-    elif corruption_type in {"intervention_concept", "recovery_concept"}:
-        ax.fill_between(x, df["c_raw_f1"].values, df["c_raw_intervene_on_c_refined_f1"].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
-        plot_constant_baseline(ax, df, "c_raw_f1", label="Raw concepts", color=COL_CLEAN)
-        plot_constant_baseline(ax, df, "c_raw_refined_f1", label="Raw refined concepts", color=COL_CONCEPT)
-        plot_series(ax, df, "c_raw_intervene_on_c_f1", label="Intervened concepts", color=COL_CORRUPTED, marker="o")
-        plot_series(ax, df, "c_raw_intervene_on_c_refined_f1", label="Intervened refined concepts", color=COL_CONCEPT, marker="D")
-        concept_series = [df["c_raw_f1"], df["c_raw_refined_f1"], df["c_raw_intervene_on_c_f1"], df["c_raw_intervene_on_c_refined_f1"]]
-    elif is_comparison:
-        ax.fill_between(x, df["c_raw_refined_f1"].values, df["c_raw_intervene_on_u_refined_f1"].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
-        plot_constant_baseline(ax, df, "c_raw_refined_f1", label="Raw refined concepts")
-        plot_series(ax, df, "c_raw_intervene_on_u_refined_f1", label="Intervened refined concepts", color=COL_CONCEPT, marker="D")
-        concept_series = [df["c_raw_refined_f1"], df["c_raw_intervene_on_u_refined_f1"]]
+        concept_series = [df["c_raw_corrupted_f1"], df["c_raw_corrupted_refined_f1"]]
     else:
-        ax.fill_between(x, df["c_raw_refined_f1"].values, df["c_raw_intervene_on_u_refined_f1"].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
-        plot_constant_baseline(ax, df, "c_raw_f1", label="Raw concepts", color=COL_CLEAN)
-        plot_constant_baseline(ax, df, "c_raw_refined_f1", label="Raw refined concepts", color=COL_CONCEPT)
-        plot_series(ax, df, "c_raw_intervene_on_u_refined_f1", label="Intervened refined concepts", color=COL_CONCEPT, marker="D")
-        concept_series = [df["c_raw_f1"], df["c_raw_refined_f1"], df["c_raw_intervene_on_u_refined_f1"]]
+        if is_comparison:
+            baseline_col = "c_raw_refined_f1"
+            baseline_label = "Initial refined concepts"
+        else:
+            baseline_col = "c_raw_f1"
+            baseline_label = "Initial concepts"
+        baseline = first_valid(df[baseline_col])
+        ax.fill_between(x, np.full_like(x, baseline, dtype=float), df[c_intervened_col].values, color=COL_CONCEPT, alpha=0.12, linewidth=0)
+        plot_constant_baseline(ax, df, baseline_col, label=baseline_label, color=COL_CORRUPTED)
+        plot_series(ax, df, c_intervened_col, label="Intervened refined concepts", color=COL_CONCEPT, marker="D")
+        concept_series = [df[baseline_col], df[c_intervened_col]]
     ax.set_xlabel(xlabel)
     ax.set_ylabel("Concept F1")
     ax.set_ylim(y_min_for(*concept_series), 1.03)
@@ -724,8 +752,12 @@ def plot_task_overview(results):
         for value in values:
             rows.append(("missing", dataset, value))
 
-    fig, axes = plt.subplots(2, 4, figsize=(7.35, 4.0), sharex=True, constrained_layout=False)
-    for ax, (corruption_type, dataset, missing_value) in zip(axes.ravel(), rows):
+    ncols = 4
+    nrows = int(np.ceil(len(rows) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(7.35, 2.0 * nrows), sharex=True, constrained_layout=False)
+    axes = np.atleast_2d(axes)
+    flat_axes = axes.ravel()
+    for ax, (corruption_type, dataset, missing_value) in zip(flat_axes, rows):
         subset = results[results["dataset"].eq(dataset) & results["corruption_type"].eq(corruption_type)]
         if not pd.isna(missing_value):
             subset = subset[subset["missing_value"].eq(missing_value)]
@@ -743,6 +775,9 @@ def plot_task_overview(results):
         ax.set_title(title, pad=2)
         ax.set_ylim(y_min_for(subset["y_raw_corrupted_h1_acc"], subset["y_raw_corrupted_refined_h2_acc"]), 1.03)
         set_common_axis_style(ax)
+
+    for ax in flat_axes[len(rows):]:
+        ax.axis("off")
 
     for ax in axes[-1, :]:
         ax.set_xlabel("Corruption ratio")
@@ -819,7 +854,8 @@ def plot_comparison_classification(path=ROOT / "experimental-results-colorized.x
             dataset = str(row[1]).lower()
         model = row[2]
         if dataset in PLOT_DATASETS and isinstance(model, str) and model in {
-            "CBM", "CBM + r", "CEM", "CEM + r", "ProbCBM", "ProbCBM + r", "ECBM", "ECBM + r"
+            "CBM", "CBM + r", "CEM", "CEM + r", "ProbCBM", "ProbCBM + r",
+            "SCBM", "SCBM + r", "ECBM", "ECBM + r"
         }:
             comparison_rows.append({"dataset": dataset, "model": model, "c_f1": row[4], "y_acc": row[5]})
     comp_df = pd.DataFrame(comparison_rows)
@@ -852,7 +888,7 @@ def plot_comparison_classification(path=ROOT / "experimental-results-colorized.x
 
     fig, axes = plt.subplots(len(datasets), 2, figsize=(6.8, 2.25 * len(datasets)), constrained_layout=False)
     axes = np.atleast_2d(axes)
-    base_models = ["CBM", "CEM", "ProbCBM", "ECBM", "ReCBM"]
+    base_models = ["CBM", "CEM", "ProbCBM", "SCBM", "ECBM", "ReCBM"]
     x = np.arange(len(base_models))
     width = 0.32
     for row_idx, dataset in enumerate(datasets):

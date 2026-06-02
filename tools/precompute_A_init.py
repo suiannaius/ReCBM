@@ -80,8 +80,8 @@ def build_chexpert_A_init(configs, args):
     both concepts in the pair are explicitly observed as 0/1. Uncertain -1 is
     also ignored for A_init.
     """
-    data_dir = Path(configs.data.data_dir)
-    train_csv = data_dir / "train.csv"
+    metadata_dir = Path(getattr(configs.data, "metadata_dir", configs.data.data_dir))
+    train_csv = metadata_dir / "train.csv"
     if not train_csv.exists():
         raise FileNotFoundError(f"CheXpert train.csv not found: {train_csv}")
 
@@ -163,7 +163,7 @@ def build_chexpert_A_init(configs, args):
     }
 
     print(
-        "[CheXpert A_init] using raw train.csv with pairwise NaN/-1 masking: "
+        f"[CheXpert A_init] using {train_csv} with pairwise NaN/-1 masking: "
         f"rows={len(df)} mean_observed_per_concept={float(obs.sum(dim=0).mean()):.1f}",
         flush=True,
     )
