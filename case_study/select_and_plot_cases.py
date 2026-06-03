@@ -331,16 +331,18 @@ def make_candidate(
     c_gt_cpu = c_gt.detach().cpu()
     c_before_cpu = c_before.detach().cpu()
     c_after_cpu = c_after.detach().cpu()
+    c_reference_cpu = c_reference.detach().cpu() if c_reference is not None else None
     mask_cpu = mask.detach().cpu().bool()
-    repair = repaired_mask(c_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
-    improved = improved_mask(c_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu, min_l1_improvement)
+    concept_before_cpu = c_reference_cpu if (experiment == "missing" and c_reference_cpu is not None) else c_before_cpu
+    repair = repaired_mask(concept_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
+    improved = improved_mask(concept_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu, min_l1_improvement)
     positive_improved = improved & (c_gt_cpu >= 0.5)
     interesting = positive_improved if positive_only else (repair | improved)
     if int(interesting.sum().item()) == 0:
         return None
 
-    p2n = pos_to_neg_mask(c_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
-    n2p = neg_to_pos_mask(c_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
+    p2n = pos_to_neg_mask(concept_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
+    n2p = neg_to_pos_mask(concept_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
     repaired_count = int(repair.sum().item())
     improved_count = int(improved.sum().item())
     positive_improved_count = int(positive_improved.sum().item())
@@ -352,8 +354,8 @@ def make_candidate(
             - prediction_margin(logits_before.detach().cpu(), y_cpu.view(1))
         ).item()
     )
-    l1_gain = concept_score(c_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
-    concept_f1_before, concept_acc_before, concept_l1_before = per_sample_concept_metrics(c_before_cpu, c_gt_cpu)
+    l1_gain = concept_score(concept_before_cpu, c_after_cpu, c_gt_cpu, mask_cpu)
+    concept_f1_before, concept_acc_before, concept_l1_before = per_sample_concept_metrics(concept_before_cpu, c_gt_cpu)
     concept_f1_after, concept_acc_after, concept_l1_after = per_sample_concept_metrics(c_after_cpu, c_gt_cpu)
     task_gt_prob_before = gt_probability(logits_before, y_cpu)
     task_gt_prob_after = gt_probability(logits_after, y_cpu)
@@ -383,7 +385,7 @@ def make_candidate(
         c_gt=c_gt_cpu,
         c_before=c_before_cpu,
         c_after=c_after_cpu,
-        c_reference=c_reference.detach().cpu() if c_reference is not None else None,
+        c_reference=c_reference_cpu,
         u_before=u_before.detach().cpu() if u_before is not None else None,
         u_after=u_after.detach().cpu() if u_after is not None else None,
         mask=mask_cpu,
@@ -408,35 +410,47 @@ def make_candidate(
     )
 
 
+
+def direction_source(case: CaseCandidate) -> torch.Tensor:
+    if case.experiment == "missing" and case.c_reference is not None:
+        return case.c_reference
+    return case.c_before
+
+
+def transition_masks(case: CaseCandidate):
+    source = direction_source(case)
+    p2n = pos_to_neg_mask(source, case.c_after, case.c_gt, case.mask)
+    n2p = neg_to_pos_mask(source, case.c_after, case.c_gt, case.mask)
+    return p2n, n2p
+
+
+def has_both_directions(case: CaseCandidate) -> bool:
+    return case.pos_to_neg_count > 0 and case.neg_to_pos_count > 0
+
+
+def direction_balance(case: CaseCandidate) -> int:
+    return min(case.pos_to_neg_count, case.neg_to_pos_count)
+
 def _rank_indices(indices: List[int], case: CaseCandidate) -> List[int]:
     def key(idx: int):
-        l1_gain = abs(float(case.c_before[idx]) - float(case.c_gt[idx])) - abs(float(case.c_after[idx]) - float(case.c_gt[idx]))
-        movement = abs(float(case.c_after[idx]) - float(case.c_before[idx]))
+        before_value = direction_source(case)[idx]
+        l1_gain = abs(float(before_value) - float(case.c_gt[idx])) - abs(float(case.c_after[idx]) - float(case.c_gt[idx]))
+        movement = abs(float(case.c_after[idx]) - float(before_value))
         selected = 1.0 if (case.selected_mask is not None and bool(case.selected_mask[idx])) else 0.0
         return (selected, l1_gain, movement)
     return sorted(indices, key=key, reverse=True)
 
 
 def top_concept_indices(case: CaseCandidate, max_items: int) -> List[int]:
-    p2n = torch.where(pos_to_neg_mask(case.c_before, case.c_after, case.c_gt, case.mask))[0].tolist()
-    n2p = torch.where(neg_to_pos_mask(case.c_before, case.c_after, case.c_gt, case.mask))[0].tolist()
-    improved = torch.where(improved_mask(case.c_before, case.c_after, case.c_gt, case.mask, 0.0))[0].tolist()
-
-    p2n = _rank_indices(p2n, case)
-    n2p = _rank_indices(n2p, case)
-
-    if case.experiment == "missing_positive":
-        positive = [i for i in improved if bool(case.c_gt[i] >= 0.5)]
-        selected = _rank_indices(positive, case)[:max_items]
-        if len(selected) < max_items:
-            selected += [i for i in _rank_indices(improved, case) if i not in selected][: max_items - len(selected)]
-        return selected[:max_items]
+    p2n_mask, n2p_mask = transition_masks(case)
+    p2n = _rank_indices(torch.where(p2n_mask)[0].tolist(), case)
+    n2p = _rank_indices(torch.where(n2p_mask)[0].tolist(), case)
+    improved = torch.where(improved_mask(direction_source(case), case.c_after, case.c_gt, case.mask, 0.0))[0].tolist()
 
     half = max(1, max_items // 2)
     selected = p2n[:half] + n2p[:half]
 
-    # If one direction has fewer than five examples, fill from the other direction
-    # first, then from concepts that moved closer to GT.
+    # Fill missing slots while preserving both directions as much as possible.
     direction_pool = [i for i in (p2n + n2p) if i not in selected]
     closer_pool = [i for i in _rank_indices(improved, case) if i not in selected and i not in direction_pool]
     selected += direction_pool[: max_items - len(selected)]
@@ -458,19 +472,16 @@ def pred_symbol(value: torch.Tensor) -> str:
 
 
 def display_before_symbol(case: CaseCandidate, idx: int) -> str:
-    if case.experiment.startswith("missing") and bool(case.mask[idx]) and abs(float(case.c_before[idx]) - 0.5) < 1e-5:
-        return "?"
-    return pred_symbol(case.c_before[idx])
+    return pred_symbol(direction_source(case)[idx])
 
 
 def concept_direction(case: CaseCandidate, idx: int) -> str:
-    if bool(pos_to_neg_mask(case.c_before, case.c_after, case.c_gt, case.mask)[idx]):
+    p2n, n2p = transition_masks(case)
+    if bool(p2n[idx]):
         return "1→0"
-    if bool(neg_to_pos_mask(case.c_before, case.c_after, case.c_gt, case.mask)[idx]):
+    if bool(n2p[idx]):
         return "0→1"
-    if case.experiment.startswith("missing") and bool(case.mask[idx]):
-        return f"?→{pred_symbol(case.c_after[idx])}"
-    return f"{pred_symbol(case.c_before[idx])}→{pred_symbol(case.c_after[idx])}"
+    return f"{pred_symbol(direction_source(case)[idx])}→{pred_symbol(case.c_after[idx])}"
 
 
 def badge_color(symbol: str, correct: Optional[bool], improved: bool = False) -> str:
@@ -507,7 +518,8 @@ def draw_concept_chip(ax, case: CaseCandidate, idx: int, x: float, y: float, wid
     after = pred_symbol(case.c_after[idx])
     before_correct = None if before == "?" else (before == gt)
     after_correct = after == gt
-    l1_before = abs(float(case.c_before[idx]) - float(case.c_gt[idx]))
+    before_value = direction_source(case)[idx]
+    l1_before = abs(float(before_value) - float(case.c_gt[idx]))
     l1_after = abs(float(case.c_after[idx]) - float(case.c_gt[idx]))
     improved = l1_after < l1_before
 
@@ -562,7 +574,6 @@ def experiment_title(name: str) -> str:
     mapping = {
         "flip": "Hard flip recovery",
         "missing": "Missing concept recovery",
-        "missing_positive": "GT-positive missing recovery",
         "uncertainty_recovery": "Uncertainty-only recovery",
     }
     return mapping.get(name, name)
@@ -631,7 +642,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
     if n2p:
         sections.append(("0 → 1   false negatives recovered", n2p, "#eef7ef"))
     if other:
-        title = "? → value   missing concepts recovered" if case.experiment.startswith("missing") else "closer to ground truth"
+        title = "closer to ground truth"
         sections.append((title, other, "#fff8df"))
 
     y = 0.73
@@ -695,16 +706,18 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
         "shown_concepts": [],
     }
     for i in indices:
-        before_correct = bool((case.c_before[i] >= 0.5) == (case.c_gt[i] >= 0.5))
+        displayed_before = direction_source(case)[i]
+        before_correct = bool((displayed_before >= 0.5) == (case.c_gt[i] >= 0.5))
         after_correct = bool((case.c_after[i] >= 0.5) == (case.c_gt[i] >= 0.5))
-        l1_before = abs(float(case.c_before[i]) - float(case.c_gt[i]))
+        l1_before = abs(float(displayed_before) - float(case.c_gt[i]))
         l1_after = abs(float(case.c_after[i]) - float(case.c_gt[i]))
         metadata["shown_concepts"].append({
             "index": i,
             "name": case.concept_names[i],
             "direction": concept_direction(case, i),
             "gt": float(case.c_gt[i]),
-            "before": float(case.c_before[i]),
+            "before": float(displayed_before),
+            "corrupted_before": float(case.c_before[i]),
             "after": float(case.c_after[i]),
             "reference": float(case.c_reference[i]) if case.c_reference is not None else None,
             "reference_label": case.reference_label if case.c_reference is not None else None,
@@ -720,7 +733,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
             ),
             "gt_binary": int(float(case.c_gt[i]) >= 0.5),
             "before_display": display_before_symbol(case, i),
-            "before_pred_binary": int(float(case.c_before[i]) >= 0.5),
+            "before_pred_binary": int(float(displayed_before) >= 0.5),
             "after_pred_binary": int(float(case.c_after[i]) >= 0.5),
             "before_correct": before_correct,
             "after_correct": after_correct,
@@ -745,8 +758,6 @@ def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCan
     concept_names = concept_names_from_datamodule(datamodule, configs.data.n_concepts)
     class_names = class_names_from_datamodule(datamodule, configs.data.n_classes)
     experiments = [x.strip() for x in args.experiments.split(",") if x.strip()]
-    if "missing" in experiments and "missing_positive" not in experiments:
-        experiments.append("missing_positive")
     out = {exp: [] for exp in experiments}
     seen = 0
 
@@ -775,25 +786,17 @@ def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCan
                 "Hard-flipped concept predictions are refined", "clean raw c", args.min_l1_improvement,
             )
 
-        if "missing" in out or "missing_positive" in out:
+        if "missing" in out:
             c_missing, mask = missing(c_raw, args.missing_ratio, args.missing_value)
             u_missing = build_uncertainty_for_corruption(u_raw, mask, changed_value=0.95, unchanged_mode="keep")
             c_missing_refined, _ = refine_concepts_from_prob(model, c_missing, u_missing)
             logits_before = predict_y_h1(model, c_missing)
             logits_after = predict_y_h2(model, c_missing_refined)
-            if "missing" in out:
-                append_batch_candidates(
-                    out["missing"], dataset_name, "missing", seen, dataset, y, logits_before, logits_after, y_clean,
-                    class_names, concept_names, c, c_missing, c_missing_refined, c_raw, None, None, mask, None,
-                    "Missing concept predictions are refined", "clean raw c", args.min_l1_improvement,
-                )
-            if "missing_positive" in out:
-                append_batch_candidates(
-                    out["missing_positive"], dataset_name, "missing_positive", seen, dataset, y, logits_before, logits_after, y_clean,
-                    class_names, concept_names, c, c_missing, c_missing_refined, c_raw, None, None, mask, None,
-                    "GT-positive missing concepts move closer to 1 after refinement", "clean raw c", args.min_l1_improvement,
-                    positive_only=True,
-                )
+            append_batch_candidates(
+                out["missing"], dataset_name, "missing", seen, dataset, y, logits_before, logits_after, y_clean,
+                class_names, concept_names, c, c_missing, c_missing_refined, c_raw, None, None, mask, None,
+                "Missing concept values are hidden; raw concept predictions are shown as the before state", "clean raw c", args.min_l1_improvement,
+            )
 
         if "uncertainty_recovery" in out:
             gt_bin = c >= 0.5
@@ -893,18 +896,68 @@ def append_batch_candidates(
             target.append(candidate)
 
 
+def select_representative_cases(cases: List[CaseCandidate], args) -> List[CaseCandidate]:
+    preferred_order = ["skin", "wbc", "cub112", "chexpert"]
+    requested = [x.strip() for x in args.datasets.split(",") if x.strip()]
+    preferred = [d for d in preferred_order if d in requested] + [d for d in requested if d not in preferred_order]
+
+    def sort_key(case: CaseCandidate):
+        f1_gain = case.concept_f1_after - case.concept_f1_before
+        prob_gain = case.task_gt_prob_after - case.task_gt_prob_before
+        return (
+            1 if has_both_directions(case) else 0,
+            1 if f1_gain > 0 else 0,
+            1 if prob_gain > 0 else 0,
+            direction_balance(case),
+            -(abs(case.pos_to_neg_count - case.neg_to_pos_count)),
+            f1_gain,
+            prob_gain,
+            case.score,
+        )
+
+    ranked = sorted(cases, key=sort_key, reverse=True)
+    selected: List[CaseCandidate] = []
+
+    # First pass: one balanced case per preferred dataset, so skin/wbc/cub112 all get a chance.
+    for dataset in preferred:
+        if len(selected) >= args.max_cases_per_experiment:
+            break
+        pool = [c for c in ranked if c.dataset == dataset and c not in selected and has_both_directions(c)]
+        if pool:
+            selected.append(pool[0])
+
+    # Second pass: fill with any remaining balanced cases.
+    for case in ranked:
+        if len(selected) >= args.max_cases_per_experiment:
+            break
+        if case not in selected and has_both_directions(case):
+            selected.append(case)
+
+    # Final fallback only when the experiment has no two-direction case at all.
+    # Otherwise, fewer but stricter examples are more convincing than padded weak ones.
+    if not selected:
+        for case in ranked:
+            if len(selected) >= args.max_cases_per_experiment:
+                break
+            if case not in selected:
+                selected.append(case)
+
+    return selected
+
+
 def save_cases(all_cases: Dict[str, List[CaseCandidate]], args):
     output_root = PROJECT_ROOT / args.output_dir
     output_root.mkdir(parents=True, exist_ok=True)
     summary = {}
     for experiment, cases in all_cases.items():
-        cases = sorted(cases, key=lambda c: c.score, reverse=True)
-        selected = cases[: args.max_cases_per_experiment]
+        selected = select_representative_cases(cases, args)
         summary[experiment] = [
             {
                 "dataset": c.dataset,
                 "global_index": c.global_index,
                 "score": c.score,
+                "has_both_directions": has_both_directions(c),
+                "direction_balance": direction_balance(c),
                 "repaired_count": c.repaired_count,
                 "improved_count": c.improved_count,
                 "positive_improved_count": c.positive_improved_count,
@@ -929,14 +982,11 @@ def save_cases(all_cases: Dict[str, List[CaseCandidate]], args):
     print(f"[saved] {output_root}")
     print(f"[saved] {output_root / 'summary.json'}")
 
-
 def main():
     args = parse_args()
     set_eval_seed(args.seed)
     datasets = [x.strip() for x in args.datasets.split(",") if x.strip()]
     experiments = [x.strip() for x in args.experiments.split(",") if x.strip()]
-    if "missing" in experiments and "missing_positive" not in experiments:
-        experiments.append("missing_positive")
     all_cases = {x: [] for x in experiments}
     for dataset_name in datasets:
         if dataset_name not in DATASET_TO_CONFIG:
