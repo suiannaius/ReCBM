@@ -27,7 +27,18 @@ def setup_logger(cfgs):
     return logger
 
 
-def get_backbones(name, pretrained=True):
+def get_backbones(name, pretrained=True, input_dim=None, hidden_dim=128):
+    if name in ["mlp", "vector_mlp"]:
+        if input_dim is None:
+            raise ValueError("input_dim is required for vector_mlp backbone")
+        model = torch.nn.Sequential(
+            torch.nn.Linear(int(input_dim), int(hidden_dim)),
+            torch.nn.ReLU(inplace=True),
+            torch.nn.Linear(int(hidden_dim), int(hidden_dim)),
+            torch.nn.ReLU(inplace=True),
+        )
+        return model, int(hidden_dim)
+
     weights = "DEFAULT" if pretrained else None
     model = getattr(torchvision.models, name)(weights=weights)
     if name.startswith("resnet"):

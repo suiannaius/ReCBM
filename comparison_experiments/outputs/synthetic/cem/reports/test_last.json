@@ -1,0 +1,12 @@
+{
+  "method": "cem",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.9946944117546082,
+    "c_f1": 0.9936144351959229,
+    "y_acc": 0.9973333333333333,
+    "y_f1": 0.9973289573198297
+  }
+}

@@ -13,8 +13,12 @@ from losses import (
     implication_loss,
     exclusion_loss,
     concept_consistency_loss,
+    balanced_binary_cross_entropy,
+    refinement_direction_loss,
+    relation_direction_loss,
     concept_logic_loss,
     concept_au_loss,
+    concept_uncertainty_error_loss,
 )
 
 
@@ -42,11 +46,9 @@ class ConceptRelationNet(nn.Module):
         neighbors speak less strongly
 
     Anchor gate:
-      sigmoid(a_c * (1-u) - a_d * initial_disagreement
-              + a_s * low_support - a_r * final_receiver_gate + b)
-      - low uncertainty and low initial disagreement preserve the input more strongly
-      - weak reliable relation support softly increases fallback anchoring
-      - releases concepts that the receiver path still wants to move otherwise
+      anchor_gate = (1 - clamp(initial_neighbor_support, 0, 1)) * clamp(1-u, 0, 1)
+      p_refined = anchor_gate * p_input + (1-anchor_gate) * p_internal
+      - confident inputs with weak initial relation support preserve the input more strongly
 
     Relation strengths are per-target vectors, so each target concept can learn
     how receptive it should be to each relation family.
@@ -58,22 +60,27 @@ class ConceptRelationNet(nn.Module):
         num_refine_steps,
         eps=1e-6,
         learnable_update_scale=True,
-        anchor_low_support_threshold=0.2,
+        trainable_relation_scale=False,
+        relation_scale_max=3.0,
     ):
         super().__init__()
         self.n_concepts = int(n_concepts)
         self.num_refine_steps = int(num_refine_steps)
         self.eps = float(eps)
         self.learnable_update_scale = bool(learnable_update_scale)
-        self.anchor_low_support_threshold = float(anchor_low_support_threshold)
-        if not 0.0 < self.anchor_low_support_threshold <= 1.0:
+        self.trainable_relation_scale = bool(trainable_relation_scale)
+        self.relation_scale_max = float(relation_scale_max)
+        if self.relation_scale_max < 1.0:
             raise ValueError(
-                "anchor_low_support_threshold must be in (0, 1], "
-                f"got {self.anchor_low_support_threshold}"
+                "relation_scale_max must be >= 1, "
+                f"got {self.relation_scale_max}"
             )
         self.A_co_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
         self.A_imp_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
         self.A_exc_raw = nn.Parameter(torch.full((n_concepts, n_concepts), -6.0))
+        self.A_co_scale_raw = nn.Parameter(torch.zeros(n_concepts, n_concepts))
+        self.A_imp_scale_raw = nn.Parameter(torch.zeros(n_concepts, n_concepts))
+        self.A_exc_scale_raw = nn.Parameter(torch.zeros(n_concepts, n_concepts))
 
         self.log_update_scale = nn.Parameter(torch.log(torch.tensor(float(init_update_scale))))
 
@@ -81,6 +88,13 @@ class ConceptRelationNet(nn.Module):
         self.log_lambda_co = nn.Parameter(torch.zeros(n_concepts))
         self.log_lambda_imp = nn.Parameter(torch.zeros(n_concepts))
         self.log_lambda_exc = nn.Parameter(torch.zeros(n_concepts))
+
+        # Learnable evidence calibration for relation families/directions.
+        self.log_co_positive_evidence_weight = nn.Parameter(torch.tensor(0.0))
+        self.log_co_negative_evidence_weight = nn.Parameter(torch.tensor(0.0))
+        self.log_imp_positive_evidence_weight = nn.Parameter(torch.tensor(0.0))
+        self.log_imp_negative_evidence_weight = nn.Parameter(torch.tensor(0.0))
+        self.log_exc_negative_evidence_weight = nn.Parameter(torch.tensor(0.0))
 
         # Positive slopes keep the semantics stable; biases are unconstrained.
         # receiver: open for high uncertainty and/or strong reliable incoming violation
@@ -93,26 +107,51 @@ class ConceptRelationNet(nn.Module):
         self.log_source_reliable_violation_coef = nn.Parameter(torch.tensor(0.0))
         self.source_bias = nn.Parameter(torch.tensor(0.5))
 
-        # anchor: final fallback that softly combines confidence, initial
-        # neighborhood agreement, weak reliable relation coverage, and receiver release.
+        # Anchor coefficient parameters are kept for checkpoint compatibility;
+        # the current forward formula uses only uncertainty and initial support.
         self.log_anchor_certainty_coef = nn.Parameter(torch.tensor(0.0))
         self.log_anchor_disagreement_coef = nn.Parameter(torch.tensor(0.0))
-        self.log_anchor_low_support_coef = nn.Parameter(torch.tensor(0.0))
-        self.log_anchor_receiver_release_coef = nn.Parameter(torch.tensor(0.0))
         self.anchor_bias = nn.Parameter(torch.tensor(0.5))
 
         self.register_buffer("eye", torch.eye(n_concepts))
+        self.register_buffer("concept_prior", torch.full((n_concepts,), 0.5))
 
     def get_A(self):
         A_co = compute_A(self.A_co_raw, symmetric=True)
         A_imp = compute_A(self.A_imp_raw, symmetric=False)
         A_exc = compute_A(self.A_exc_raw, symmetric=True)
+        if self.trainable_relation_scale:
+            scale_co = (1.0 + self.A_co_scale_raw).clamp(0.0, self.relation_scale_max)
+            scale_imp = (1.0 + self.A_imp_scale_raw).clamp(0.0, self.relation_scale_max)
+            scale_exc = (1.0 + self.A_exc_scale_raw).clamp(0.0, self.relation_scale_max)
+            scale_co = 0.5 * (scale_co + scale_co.t())
+            scale_exc = 0.5 * (scale_exc + scale_exc.t())
+            A_co = (A_co * scale_co).clamp(0.0, 1.0)
+            A_imp = (A_imp * scale_imp).clamp(0.0, 1.0)
+            A_exc = (A_exc * scale_exc).clamp(0.0, 1.0)
 
         eye = self.eye.to(device=A_co.device, dtype=A_co.dtype)
         A_co = A_co * (1.0 - eye)
         A_imp = A_imp * (1.0 - eye)
         A_exc = A_exc * (1.0 - eye)
         return A_co, A_imp, A_exc
+
+
+    def _relation_scale_stats(self):
+        scale_co = (1.0 + self.A_co_scale_raw).clamp(0.0, self.relation_scale_max)
+        scale_imp = (1.0 + self.A_imp_scale_raw).clamp(0.0, self.relation_scale_max)
+        scale_exc = (1.0 + self.A_exc_scale_raw).clamp(0.0, self.relation_scale_max)
+        return {
+            "relation_scale_co_mean": scale_co.mean().detach(),
+            "relation_scale_imp_mean": scale_imp.mean().detach(),
+            "relation_scale_exc_mean": scale_exc.mean().detach(),
+            "relation_scale_co_min": scale_co.min().detach(),
+            "relation_scale_imp_min": scale_imp.min().detach(),
+            "relation_scale_exc_min": scale_exc.min().detach(),
+            "relation_scale_co_max": scale_co.max().detach(),
+            "relation_scale_imp_max": scale_imp.max().detach(),
+            "relation_scale_exc_max": scale_exc.max().detach(),
+        }
 
     def _positive_lambdas(self):
         return {
@@ -124,6 +163,15 @@ class ConceptRelationNet(nn.Module):
     def _positive_update_scale(self):
         return torch.exp(self.log_update_scale)
 
+    def _positive_evidence_weights(self):
+        return {
+            "co_positive": torch.exp(self.log_co_positive_evidence_weight),
+            "co_negative": torch.exp(self.log_co_negative_evidence_weight),
+            "imp_positive": torch.exp(self.log_imp_positive_evidence_weight),
+            "imp_negative": torch.exp(self.log_imp_negative_evidence_weight),
+            "exc_negative": torch.exp(self.log_exc_negative_evidence_weight),
+        }
+
     def _positive_gate_coefficients(self):
         return {
             "receiver_uncertainty": torch.exp(self.log_receiver_uncertainty_coef),
@@ -131,184 +179,130 @@ class ConceptRelationNet(nn.Module):
             "source_reliable_violation": torch.exp(self.log_source_reliable_violation_coef),
             "anchor_certainty": torch.exp(self.log_anchor_certainty_coef),
             "anchor_disagreement": torch.exp(self.log_anchor_disagreement_coef),
-            "anchor_low_support": torch.exp(self.log_anchor_low_support_coef),
-            "anchor_receiver_release": torch.exp(self.log_anchor_receiver_release_coef),
         }
 
     def _normalize_message(self, msg, weight, dim):
         return msg.sum(dim=dim) / (weight.sum(dim=dim) + self.eps)
 
-    def _compute_pairwise_violations(self, p):
+    def _safe_relation_pred(self, positive, negative):
+        evidence_mass = positive + negative
+        relation_pred = positive / (evidence_mass + self.eps)
+        mass_gate = evidence_mass / (evidence_mass + 1.0)
+        return relation_pred.clamp(0.0, 1.0), evidence_mass, mass_gate.clamp(0.0, 1.0)
+
+    def _aggregate_relation_evidence(self, p, source_gate, A_co, A_imp, A_exc, lambdas=None):
         p_source = p.unsqueeze(2)  # [B, source_i, 1]
         p_target = p.unsqueeze(1)  # [B, 1, target_j]
+        source_gate_ij = source_gate.unsqueeze(2)
+        evidence_weights = self._positive_evidence_weights()
+        if lambdas is None:
+            lambda_co = lambda_imp = lambda_exc = 1.0
+        else:
+            lambda_co = lambdas["co"].view(1, 1, -1)
+            lambda_imp = lambdas["imp"].view(1, 1, -1)
+            lambda_exc = lambdas["exc"].view(1, 1, -1)
 
-        co_residual = p_source - p_target
-        imp_violation = F.relu(p_source - p_target)
+        W_co = A_co.unsqueeze(0) * source_gate_ij * lambda_co
+        co_positive = evidence_weights["co_positive"] * (W_co * p_source).sum(dim=1)
+        co_negative = evidence_weights["co_negative"] * (W_co * (1.0 - p_source)).sum(dim=1)
+
+        W_imp = A_imp.unsqueeze(0) * source_gate_ij * lambda_imp
+        imp_positive = evidence_weights["imp_positive"] * (W_imp * p_source).sum(dim=1)
+
+        # Contrapositive of i=>j: evidence that j is absent supports i being absent.
+        W_imp_contra = A_imp.t().unsqueeze(0) * source_gate_ij * lambda_imp
+        imp_negative = evidence_weights["imp_negative"] * (W_imp_contra * (1.0 - p_source)).sum(dim=1)
+
+        W_exc = A_exc.unsqueeze(0) * source_gate_ij * lambda_exc
         exc_violation = F.relu(p_source + p_target - 1.0)
-        return p_source, p_target, co_residual, imp_violation, exc_violation
+        exc_negative = evidence_weights["exc_negative"] * (W_exc * exc_violation).sum(dim=1)
 
-    def _get_source_gate(self, u, co_residual, imp_violation, exc_violation, A_co, A_imp, A_exc):
+        positive = co_positive + imp_positive
+        negative = co_negative + imp_negative + exc_negative
+        relation_pred, evidence_mass, mass_gate = self._safe_relation_pred(positive, negative)
+        receiver_violation = mass_gate * (relation_pred - p).abs()
+        delta_total = relation_pred - p
+
+        co_pred, co_mass, co_mass_gate = self._safe_relation_pred(co_positive, co_negative)
+        delta_co = co_pred - p
+        imp_pred, imp_mass, imp_mass_gate = self._safe_relation_pred(imp_positive, imp_negative)
+        delta_imp = imp_pred - p
+        exc_pred, exc_mass, exc_mass_gate = self._safe_relation_pred(torch.zeros_like(exc_negative), exc_negative)
+        delta_exc = exc_pred - p
+
+        positive_mass_gate = positive / (evidence_mass + 1.0)
+        negative_mass_gate = negative / (evidence_mass + 1.0)
+
+        return {
+            "positive_evidence": positive,
+            "negative_evidence": negative,
+            "co_positive_evidence": co_positive,
+            "co_negative_evidence": co_negative,
+            "imp_positive_evidence": imp_positive,
+            "imp_negative_evidence": imp_negative,
+            "exc_negative_evidence": exc_negative,
+            "relation_pred": relation_pred,
+            "evidence_mass": evidence_mass,
+            "mass_gate": mass_gate,
+            "receiver_violation": receiver_violation,
+            "delta_total": delta_total,
+            "delta_co": delta_co,
+            "delta_imp": delta_imp,
+            "delta_exc": delta_exc,
+            "positive_direction_gate": positive_mass_gate.clamp(0.0, 1.0),
+            "negative_direction_gate": negative_mass_gate.clamp(0.0, 1.0),
+        }
+
+    def _get_source_gate(self, u, source_violation):
         coefficients = self._positive_gate_coefficients()
         certainty = (1.0 - u).clamp(0.0, 1.0)
-
-        # Reliable-neighbor outgoing violation: a source is penalized only when it
-        # conflicts with neighbors that are themselves certain enough to be trusted.
-        reliable_neighbor = certainty.unsqueeze(1)  # [B, 1, target_j]
-        outgoing_weight = (A_co + A_imp + A_exc).unsqueeze(0) * reliable_neighbor
-        outgoing_violation = reliable_neighbor * (
-            A_co.unsqueeze(0) * co_residual.abs()
-            + A_imp.unsqueeze(0) * imp_violation
-            + A_exc.unsqueeze(0) * exc_violation
-        )
-        source_reliable_violation = self._normalize_message(
-            outgoing_violation,
-            outgoing_weight.expand_as(outgoing_violation),
-            dim=2,
-        )
-
-        # Certainty is multiplicative rather than just another logit term: if a
-        # source was externally marked uncertain (e.g. after a corruption), it
-        # should not regain a loud voice merely because the bias is positive.
         source_logits = (
-            - coefficients["source_reliable_violation"] * source_reliable_violation
+            -coefficients["source_reliable_violation"] * source_violation
             + self.source_bias
         )
         source_gate = certainty * torch.sigmoid(source_logits)
-        return source_gate, source_reliable_violation
+        return source_gate
 
-    def _compute_neighbor_disagreement(self, p, W_co, W_imp, W_exc, p_source):
-        """
-        Build target-side neighbor beliefs before comparing them with the target.
-
-        co:  reliable neighbors vote for target_j ~= p_i
-        imp: reliable incoming sources vote for target_j >= p_i
-        exc: reliable incoming sources vote for target_j <= 1 - p_i
-
-        The important distinction from violation_score is aggregation order:
-        beliefs are first aggregated over neighbors, then compared with the target.
-        This measures target-vs-neighborhood disagreement rather than the mean
-        magnitude of individual pairwise rule violations.
-        """
-        co_belief = self._normalize_message(W_co * p_source, W_co, dim=1)
-        imp_lower_belief = self._normalize_message(W_imp * p_source, W_imp, dim=1)
-        exc_upper_belief = self._normalize_message(W_exc * (1.0 - p_source), W_exc, dim=1)
-
-        co_disagreement = (p - co_belief).abs()
-        imp_disagreement = F.relu(imp_lower_belief - p)
-        exc_disagreement = F.relu(p - exc_upper_belief)
-        disagreement_score = co_disagreement + imp_disagreement + exc_disagreement
-        return disagreement_score, co_disagreement, imp_disagreement, exc_disagreement
-
-    def _compute_reliable_incoming_violation(
-        self,
-        source_gate_ij,
-        co_residual,
-        imp_violation,
-        exc_violation,
-        A_co,
-        A_imp,
-        A_exc,
-    ):
-        incoming_weight = (A_co + A_imp + A_exc).unsqueeze(0) * source_gate_ij
-        incoming_violation = source_gate_ij * (
-            A_co.unsqueeze(0) * co_residual.abs()
-            + A_imp.unsqueeze(0) * imp_violation
-            + A_exc.unsqueeze(0) * exc_violation
-        )
-        return self._normalize_message(
-            incoming_violation,
-            incoming_weight.expand_as(incoming_violation),
-            dim=1,
-        )
-
-    def _get_receiver_gate(self, u, reliable_incoming_violation):
+    def _get_receiver_gate(self, u, receiver_violation):
         coefficients = self._positive_gate_coefficients()
         receiver_logits = (
             coefficients["receiver_uncertainty"] * u
-            + coefficients["receiver_violation"] * reliable_incoming_violation
+            + coefficients["receiver_violation"] * receiver_violation
             + self.receiver_bias
         )
         return torch.sigmoid(receiver_logits)
 
-
-    def _get_anchor_gate(
-        self,
-        u,
-        initial_disagreement_score,
-        initial_neighbor_support,
-        final_receiver_gate,
-    ):
-        coefficients = self._positive_gate_coefficients()
+    def _get_anchor_gate(self, mass_gate, u):
         certainty = (1.0 - u).clamp(0.0, 1.0)
-        low_support = F.relu(self.anchor_low_support_threshold - initial_neighbor_support)
-        fallback_logits = (
-            coefficients["anchor_certainty"] * certainty
-            - coefficients["anchor_disagreement"] * initial_disagreement_score
-            + coefficients["anchor_low_support"] * low_support
-            - coefficients["anchor_receiver_release"] * final_receiver_gate
-            + self.anchor_bias
-        )
-        anchor_gate = torch.sigmoid(fallback_logits)
-        return anchor_gate, low_support
+        anchor_gate = (1.0 - mass_gate.clamp(0.0, 1.0)) * certainty
+        return anchor_gate
 
     def _single_step(self, p, u, A_co, A_imp, A_exc):
         lambdas = self._positive_lambdas()
         update_scale = self._positive_update_scale() if self.learnable_update_scale else p.new_tensor(1.0)
 
-        p_source, p_target, co_residual, imp_violation, exc_violation = self._compute_pairwise_violations(p)
-        source_gate, source_reliable_violation = self._get_source_gate(
-            u, co_residual, imp_violation, exc_violation, A_co, A_imp, A_exc
-        )
-        source_gate_ij = source_gate.unsqueeze(2)
+        certainty = (1.0 - u).clamp(0.0, 1.0)
+        tentative = self._aggregate_relation_evidence(p, certainty, A_co, A_imp, A_exc, lambdas)
+        source_violation = tentative["receiver_violation"]
+        source_gate = self._get_source_gate(u, source_violation)
 
-        W_co = A_co.unsqueeze(0) * source_gate_ij
-        co_msg = W_co * co_residual
-        delta_co = self._normalize_message(co_msg, W_co, dim=1)
+        evidence = self._aggregate_relation_evidence(p, source_gate, A_co, A_imp, A_exc, lambdas)
+        receiver_violation = evidence["receiver_violation"]
+        receiver_gate = self._get_receiver_gate(u, receiver_violation)
 
-        W_imp = A_imp.unsqueeze(0) * source_gate_ij
-        imp_msg = W_imp * imp_violation
-        delta_imp = self._normalize_message(imp_msg, W_imp, dim=1)
+        delta_co = evidence["delta_co"]
+        delta_imp = evidence["delta_imp"]
+        delta_exc = evidence["delta_exc"]
+        delta_total = evidence["delta_total"]
 
-        W_exc = A_exc.unsqueeze(0) * source_gate_ij
-        exc_msg = -W_exc * exc_violation
-        delta_exc = self._normalize_message(exc_msg, W_exc, dim=1)
-
-        disagreement_score, co_disagreement, imp_disagreement, exc_disagreement = self._compute_neighbor_disagreement(
-            p, W_co, W_imp, W_exc, p_source
-        )
-
-        # Reliable relation coverage for each target concept. This is coverage,
-        # not violation: anchor gate uses it only as a fallback signal.
-        incoming_base_weight = A_co + A_imp + A_exc
-        neighbor_support = self._normalize_message(
-            incoming_base_weight.unsqueeze(0) * source_gate_ij,
-            incoming_base_weight.unsqueeze(0).expand_as(W_co),
-            dim=1,
-        ).clamp(0.0, 1.0)
-        effective_disagreement_score = disagreement_score * neighbor_support
-
-        reliable_incoming_violation = self._compute_reliable_incoming_violation(
-            source_gate_ij,
-            co_residual,
-            imp_violation,
-            exc_violation,
-            A_co,
-            A_imp,
-            A_exc,
-        )
-        receiver_gate = self._get_receiver_gate(u, reliable_incoming_violation)
-
-        # Per-target lambdas broadcast over batch dimension.
-        delta_total = (
-            lambdas["co"].unsqueeze(0) * delta_co
-            + lambdas["imp"].unsqueeze(0) * delta_imp
-            + lambdas["exc"].unsqueeze(0) * delta_exc
-        )
-
-        # Relations are defined in probability space, so apply the correction there too.
-        p_next = (p + update_scale * receiver_gate * delta_total).clamp(
+        update_gate = receiver_gate * evidence["mass_gate"]
+        p_next = (p + update_scale * update_gate * delta_total).clamp(
             self.eps, 1.0 - self.eps
         )
+
+        disagreement_score = receiver_violation
+        neighbor_support = evidence["mass_gate"]
+        effective_disagreement_score = receiver_violation
 
         stats = {
             "update_scale": update_scale.detach(),
@@ -321,23 +315,49 @@ class ConceptRelationNet(nn.Module):
             "lambda_imp_max": lambdas["imp"].max().detach(),
             "lambda_exc_min": lambdas["exc"].min().detach(),
             "lambda_exc_max": lambdas["exc"].max().detach(),
+            "delta_co": delta_co,
+            "delta_imp": delta_imp,
+            "delta_exc": delta_exc,
+            "delta_total": delta_total,
+            "positive_direction_gate": evidence["positive_direction_gate"],
+            "negative_direction_gate": evidence["negative_direction_gate"],
             "delta_co_abs": delta_co.abs().mean().detach(),
             "delta_imp_abs": delta_imp.abs().mean().detach(),
             "delta_exc_abs": delta_exc.abs().mean().detach(),
             "delta_total_abs": delta_total.abs().mean().detach(),
-            "reliable_incoming_violation": reliable_incoming_violation,
-            "reliable_incoming_violation_mean": reliable_incoming_violation.mean().detach(),
+            "positive_evidence": evidence["positive_evidence"],
+            "negative_evidence": evidence["negative_evidence"],
+            "evidence_mass": evidence["evidence_mass"],
+            "mass_gate": evidence["mass_gate"],
+            "relation_pred": evidence["relation_pred"],
+            "receiver_violation": receiver_violation,
+            "source_violation": source_violation,
+            "update_gate": update_gate,
+            "positive_evidence_mean": evidence["positive_evidence"].mean().detach(),
+            "negative_evidence_mean": evidence["negative_evidence"].mean().detach(),
+            "evidence_mass_mean": evidence["evidence_mass"].mean().detach(),
+            "mass_gate_mean": evidence["mass_gate"].mean().detach(),
+            "update_gate_mean": update_gate.mean().detach(),
+            "relation_pred_mean": evidence["relation_pred"].mean().detach(),
+            "receiver_violation_mean": receiver_violation.mean().detach(),
+            "source_violation_mean": source_violation.mean().detach(),
+            "positive_direction_evidence_mean": evidence["positive_evidence"].mean().detach(),
+            "negative_direction_evidence_mean": evidence["negative_evidence"].mean().detach(),
+            "positive_direction_gate_mean": evidence["positive_direction_gate"].mean().detach(),
+            "negative_direction_gate_mean": evidence["negative_direction_gate"].mean().detach(),
+            "reliable_incoming_violation": receiver_violation,
+            "reliable_incoming_violation_mean": receiver_violation.mean().detach(),
             "disagreement_score": disagreement_score,
             "disagreement_score_mean": disagreement_score.mean().detach(),
             "neighbor_support": neighbor_support,
             "neighbor_support_mean": neighbor_support.mean().detach(),
             "effective_disagreement_score": effective_disagreement_score,
             "effective_disagreement_score_mean": effective_disagreement_score.mean().detach(),
-            "co_disagreement_mean": co_disagreement.mean().detach(),
-            "imp_disagreement_mean": imp_disagreement.mean().detach(),
-            "exc_disagreement_mean": exc_disagreement.mean().detach(),
-            "source_reliable_violation": source_reliable_violation,
-            "source_reliable_violation_mean": source_reliable_violation.mean().detach(),
+            "co_disagreement_mean": evidence["delta_co"].abs().mean().detach(),
+            "imp_disagreement_mean": evidence["delta_imp"].abs().mean().detach(),
+            "exc_disagreement_mean": evidence["delta_exc"].abs().mean().detach(),
+            "source_reliable_violation": source_violation,
+            "source_reliable_violation_mean": source_violation.mean().detach(),
             "receiver_gate": receiver_gate,
             "receiver_gate_mean": receiver_gate.mean().detach(),
             "source_gate_mean": source_gate.mean().detach(),
@@ -350,21 +370,22 @@ class ConceptRelationNet(nn.Module):
 
         p = p_input.clamp(self.eps, 1.0 - self.eps)
         for _ in range(self.num_refine_steps):
+            p_step_input = p
             p, step_stats = self._single_step(p, u_input, A_co, A_imp, A_exc)
+            step_stats = {
+                **step_stats,
+                "p_input": p_step_input,
+            }
             stats_per_step.append(step_stats)
 
         if len(stats_per_step) > 0:
             initial_stats = stats_per_step[0]
             final_stats = stats_per_step[-1]
-            anchor_gate, initial_low_support = self._get_anchor_gate(
-                u_input,
-                initial_stats["disagreement_score"],
-                initial_stats["neighbor_support"],
-                final_stats["receiver_gate"],
+            anchor_gate = self._get_anchor_gate(
+                initial_stats["mass_gate"], u_input
             )
         else:
             anchor_gate = torch.zeros_like(p_input)
-            initial_low_support = torch.zeros_like(p_input)
             initial_stats = None
             final_stats = None
 
@@ -381,14 +402,12 @@ class ConceptRelationNet(nn.Module):
                 "final_disagreement_score": final_stats["disagreement_score"],
                 "initial_neighbor_support": initial_stats["neighbor_support"],
                 "final_neighbor_support": final_stats["neighbor_support"],
-                "initial_low_support": initial_low_support,
                 "initial_effective_disagreement_score": initial_stats["effective_disagreement_score"],
                 "final_effective_disagreement_score": final_stats["effective_disagreement_score"],
                 "initial_disagreement_score_mean": initial_stats["disagreement_score_mean"],
                 "final_disagreement_score_mean": final_stats["disagreement_score_mean"],
                 "initial_neighbor_support_mean": initial_stats["neighbor_support_mean"],
                 "final_neighbor_support_mean": final_stats["neighbor_support_mean"],
-                "initial_low_support_mean": initial_low_support.mean().detach(),
                 "initial_effective_disagreement_score_mean": initial_stats["effective_disagreement_score_mean"],
                 "final_effective_disagreement_score_mean": final_stats["effective_disagreement_score_mean"],
                 "final_receiver_gate_mean": final_stats["receiver_gate_mean"],
@@ -408,10 +427,20 @@ class ConceptRelationNet(nn.Module):
                 "lambda_imp_max": lambdas["imp"].max().detach(),
                 "lambda_exc_min": lambdas["exc"].min().detach(),
                 "lambda_exc_max": lambdas["exc"].max().detach(),
+                "delta_co": torch.zeros_like(p_input),
+                "delta_imp": torch.zeros_like(p_input),
+                "delta_exc": torch.zeros_like(p_input),
+                "delta_total": torch.zeros_like(p_input),
+                "positive_direction_gate": torch.zeros_like(p_input),
+                "negative_direction_gate": torch.zeros_like(p_input),
                 "delta_co_abs": torch.zeros((), device=p_input.device),
                 "delta_imp_abs": torch.zeros((), device=p_input.device),
                 "delta_exc_abs": torch.zeros((), device=p_input.device),
                 "delta_total_abs": torch.zeros((), device=p_input.device),
+                "positive_direction_evidence_mean": torch.zeros((), device=p_input.device),
+                "negative_direction_evidence_mean": torch.zeros((), device=p_input.device),
+                "positive_direction_gate_mean": torch.zeros((), device=p_input.device),
+                "negative_direction_gate_mean": torch.zeros((), device=p_input.device),
                 "reliable_incoming_violation": torch.zeros_like(p_input),
                 "reliable_incoming_violation_mean": torch.zeros((), device=p_input.device),
                 "disagreement_score": torch.zeros_like(p_input),
@@ -420,7 +449,6 @@ class ConceptRelationNet(nn.Module):
                 "neighbor_support": torch.zeros_like(p_input),
                 "initial_neighbor_support": torch.zeros_like(p_input),
                 "final_neighbor_support": torch.zeros_like(p_input),
-                "initial_low_support": torch.zeros_like(p_input),
                 "effective_disagreement_score": torch.zeros_like(p_input),
                 "initial_effective_disagreement_score": torch.zeros_like(p_input),
                 "final_effective_disagreement_score": torch.zeros_like(p_input),
@@ -431,7 +459,6 @@ class ConceptRelationNet(nn.Module):
                 "final_disagreement_score_mean": torch.zeros((), device=p_input.device),
                 "initial_neighbor_support_mean": torch.zeros((), device=p_input.device),
                 "final_neighbor_support_mean": torch.zeros((), device=p_input.device),
-                "initial_low_support_mean": torch.zeros((), device=p_input.device),
                 "initial_effective_disagreement_score_mean": torch.zeros((), device=p_input.device),
                 "final_effective_disagreement_score_mean": torch.zeros((), device=p_input.device),
                 "co_disagreement_mean": torch.zeros((), device=p_input.device),
@@ -443,6 +470,8 @@ class ConceptRelationNet(nn.Module):
                 "receiver_gate_mean": torch.zeros((), device=p_input.device),
                 "final_receiver_gate_mean": torch.zeros((), device=p_input.device),
                 "source_gate_mean": torch.zeros((), device=p_input.device),
+                "update_gate": torch.zeros_like(p_input),
+                "update_gate_mean": torch.zeros((), device=p_input.device),
                 "anchor_gate": torch.zeros_like(p_input),
                 "anchor_gate_mean": torch.zeros((), device=p_input.device),
             }
@@ -457,6 +486,7 @@ class ConceptRelationNet(nn.Module):
             "A_exc": A_exc,
             "refine_stats": stats_per_step,
             **final_stats,
+            **self._relation_scale_stats(),
         }
 
 
@@ -497,14 +527,38 @@ class ReCBM(pl.LightningModule):
         self.n_concepts = cfgs.data.n_concepts
         self.n_classes = cfgs.data.n_classes
 
-        self.concept_weight = cfgs.model.coef_cocnept_loss
+        self.concept_weight = cfgs.model.coef_concept_loss
         self.task_weight = cfgs.model.coef_task_loss
         self.l2_weight = cfgs.model.l2_weight
         self.relation_weight = cfgs.model.relation_weight
-        self.coef_refined_concept = cfgs.model.coef_refined_concept
+        self.coef_refined_concept_bce = float(getattr(cfgs.model, "coef_refined_concept_bce", 0.0))
+        self.coef_refined_concept_aug_bce = float(getattr(cfgs.model, "coef_refined_concept_aug_bce", self.coef_refined_concept_bce))
+        self.coef_refinement_direction = float(getattr(cfgs.model, "coef_refinement_direction", 0.0))
+        self.coef_relation_direction = float(getattr(cfgs.model, "coef_relation_direction", 0.0))
+        for name, value in (
+            ("coef_refined_concept_bce", self.coef_refined_concept_bce),
+            ("coef_refined_concept_aug_bce", self.coef_refined_concept_aug_bce),
+            ("coef_refinement_direction", self.coef_refinement_direction),
+            ("coef_relation_direction", self.coef_relation_direction),
+        ):
+            if value < 0.0:
+                raise ValueError(f"model.{name} must be >= 0, got {value}")
         self.coef_consistency = cfgs.model.coef_consistency
         self.coef_kl = cfgs.model.coef_kl
         self.coef_au = cfgs.model.coef_au
+        self.uncertainty_loss_type = str(getattr(cfgs.model, "uncertainty_loss_type", "error_bce"))
+        valid_uncertainty_loss_types = {"error_bce", "au", "none"}
+        if self.uncertainty_loss_type not in valid_uncertainty_loss_types:
+            raise ValueError(
+                "model.uncertainty_loss_type must be one of "
+                f"{sorted(valid_uncertainty_loss_types)}, got {self.uncertainty_loss_type}"
+            )
+        self.coef_uncertainty_error = float(getattr(cfgs.model, "coef_uncertainty_error", 1.0))
+        if self.coef_uncertainty_error < 0.0:
+            raise ValueError(
+                "model.coef_uncertainty_error must be >= 0, "
+                f"got {self.coef_uncertainty_error}"
+            )
         self.trainable_A = cfgs.model.trainable_A
         self.freeze_pre_concept_model = cfgs.model.freeze_pre_concept_model
         self.coef_logic = cfgs.model.coef_logic if self.trainable_A else 0.0
@@ -532,30 +586,23 @@ class ReCBM(pl.LightningModule):
             getattr(cfgs.model, "initialize_refined_head_from_raw_head", True)
         )
         self.coef_refined_h1_task = float(getattr(cfgs.model, "coef_refined_h1_task", 1.0))
-        self.train_time_intervention = bool(
-            cfgs.model.get(
-                "train_time_intervention",
-                cfgs.model.get("train-time-intervention", False),
-            )
+        self.train_time_concept_state_aug = bool(
+            getattr(cfgs.model, "train_time_concept_state_aug", False)
         )
-        self.p_int = float(getattr(cfgs.model, "p_int", 0.0))
-        if not 0.0 <= self.p_int <= 1.0:
-            raise ValueError(f"model.p_int must be in [0, 1], got {self.p_int}")
-        self.intervention_uncertainty_value = float(
-            cfgs.model.get(
-                "intervention_uncertainty_value",
-                cfgs.model.get("intervention-uncertainty-value", 0.01),
-            )
-        )
-        if not 0.0 <= self.intervention_uncertainty_value <= 1.0:
+        self.concept_aug_ratio = float(getattr(cfgs.model, "concept_aug_ratio", 0.0))
+        if not 0.0 <= self.concept_aug_ratio <= 1.0:
             raise ValueError(
-                "model.intervention_uncertainty_value must be in [0, 1], "
-                f"got {self.intervention_uncertainty_value}"
+                "model.concept_aug_ratio must be in [0, 1], "
+                f"got {self.concept_aug_ratio}"
             )
         self.loss_concept = loss_concept
         self.loss_kl_c = kl_loss_c
 
-        self.pre_concept_model, n_features = get_backbones(cfgs.model.backbone)
+        self.pre_concept_model, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
 
         self.concept_context_generators = nn.ModuleList()
         for _ in range(self.n_concepts):
@@ -569,12 +616,8 @@ class ReCBM(pl.LightningModule):
             init_update_scale=cfgs.model.init_update_scale,
             num_refine_steps=cfgs.model.num_refine_steps,
             learnable_update_scale=cfgs.model.learnable_update_scale,
-            anchor_low_support_threshold=float(
-                cfgs.model.get(
-                    "anchor_low_support_threshold",
-                    cfgs.model.get("anchor-low-support-threshold", 0.2),
-                )
-            ),
+            trainable_relation_scale=bool(getattr(cfgs.model, "trainable_relation_scale", False)),
+            relation_scale_max=float(getattr(cfgs.model, "relation_scale_max", 3.0)),
         )
 
         task_head_hidden_dim = getattr(cfgs.model, "task_head_hidden_dim", None)
@@ -650,7 +693,7 @@ class ReCBM(pl.LightningModule):
             )
 
         print(f"[oracle_task_head_init] loading from {init_path}", flush=True)
-        ckpt = torch.load(init_path, map_location="cpu")
+        ckpt = torch.load(init_path, map_location="cpu", weights_only=True)
         state_dict = ckpt.get("task_head_state_dict", ckpt.get("state_dict", ckpt))
         metadata = ckpt.get("metadata", {})
         if metadata.get("n_concepts") is not None and int(metadata["n_concepts"]) != int(self.n_concepts):
@@ -685,28 +728,33 @@ class ReCBM(pl.LightningModule):
         relation_out = self.concept_relation_net(p_input, u_input)
         return relation_out["p_refined"], relation_out
 
-    def _apply_train_time_intervention(self, p_concept, u_concept, c_true):
-        if (not self.train_time_intervention) or self.p_int <= 0.0:
-            return p_concept, u_concept, torch.zeros_like(p_concept)
-        if self.p_int >= 1.0:
-            intervention_mask = torch.ones_like(p_concept, dtype=torch.bool)
-        else:
-            intervention_mask = torch.rand_like(p_concept) < self.p_int
+    def _sample_mask(self, eligible_mask, ratio):
+        if ratio <= 0.0:
+            return torch.zeros_like(eligible_mask, dtype=torch.bool)
+        return eligible_mask.bool() & (torch.rand_like(eligible_mask.float()) < float(ratio))
 
-        intervention_mask_float = intervention_mask.float()
-        p_intervened = (
-            intervention_mask_float * c_true
-            + (1.0 - intervention_mask_float) * p_concept
-        ).clamp(1e-6, 1.0 - 1e-6)
-        u_target = torch.full_like(u_concept, self.intervention_uncertainty_value)
-        u_intervened = torch.where(intervention_mask, u_target, u_concept).clamp(0.0, 1.0)
-        return p_intervened, u_intervened, intervention_mask_float
+    def _apply_concept_state_aug(self, p_raw, u_raw, c_true, concept_mask=None):
+        valid_mask = torch.ones_like(c_true, dtype=torch.bool) if concept_mask is None else concept_mask.bool()
+        gt_positive = (c_true >= 0.5) & valid_mask
+        gt_negative = (c_true < 0.5) & valid_mask
+        gt1_high_u_mask = self._sample_mask(gt_positive, self.concept_aug_ratio)
+        gt0_high_u_mask = self._sample_mask(gt_negative, self.concept_aug_ratio)
+        aug_mask = gt1_high_u_mask | gt0_high_u_mask
+
+        p_aug = p_raw.detach().clone()
+        u_aug = u_raw.detach().clone()
+        wrong_positive_state = torch.full_like(p_aug, 1e-3)
+        wrong_negative_state = torch.full_like(p_aug, 1.0 - 1e-3)
+        p_aug = torch.where(gt1_high_u_mask, wrong_positive_state, p_aug)
+        p_aug = torch.where(gt0_high_u_mask, wrong_negative_state, p_aug)
+        u_aug = torch.where(aug_mask, torch.ones_like(u_aug), u_aug)
+        return p_aug, u_aug, aug_mask.float(), gt1_high_u_mask.float(), gt0_high_u_mask.float()
 
     def forward(self, x):
         alpha, beta, p_raw, u_raw = self.extract_raw_concepts(x)
         logits_y_raw = self.task_head_raw(p_raw)
 
-        p_refined, relation_out = self.refine_concepts(p_raw, u_raw)
+        p_refined, relation_out = self.refine_concepts(p_raw.detach(), u_raw.detach())
         logits_y_refined = self.task_head_refined(p_refined)
 
         return {
@@ -720,9 +768,17 @@ class ReCBM(pl.LightningModule):
             "relation_out": relation_out,
         }
 
-    def _compute_losses(self, batch):
+    def _unpack_batch(self, batch):
+        if len(batch) == 4:
+            x, y, c, concept_mask = batch
+            return x, y, c, concept_mask.float()
         x, y, c = batch
+        return x, y, c, torch.ones_like(c, dtype=torch.float32)
+
+    def _compute_losses(self, batch):
+        x, y, c, concept_mask = self._unpack_batch(batch)
         c_float = c.float()
+        concept_mask = concept_mask.to(device=c_float.device, dtype=c_float.dtype)
         out = self.forward(x)
 
         alpha = out["alpha"]
@@ -738,30 +794,74 @@ class ReCBM(pl.LightningModule):
         A_imp = relation_out["A_imp"]
         A_exc = relation_out["A_exc"]
 
-        concept_loss = self.loss_concept(alpha, beta, c_float)
+        concept_loss = self.loss_concept(alpha, beta, c_float, mask=concept_mask)
         kl_weight = self._ramp(self.current_epoch, self.annealing_steps) * self.coef_kl
-        kl_loss = self.loss_kl_c(alpha, beta, c_float)
+        kl_loss = self.loss_kl_c(alpha, beta, c_float, mask=concept_mask)
         concept_total_loss = concept_loss + kl_weight * kl_loss
 
-        if self.train_time_intervention and self.p_int > 0.0:
-            p_raw_for_task_loss, u_raw_for_task_loss, train_intervention_mask = (
-                self._apply_train_time_intervention(p_raw, u_raw, c_float)
+        raw_task_loss = F.cross_entropy(logits_y_raw, y)
+        refined_task_loss = F.cross_entropy(logits_y_refined, y)
+        refined_h1_task_loss = F.cross_entropy(self.task_head_raw(p_refined), y)
+        p_internal = relation_out["p_internal"]
+        natural_refined_concept_loss = balanced_binary_cross_entropy(p_refined, c_float, mask=concept_mask)
+        final_refinement_direction_loss = refinement_direction_loss(p_raw, p_refined, c_float, mask=concept_mask)
+        internal_refinement_direction_loss = refinement_direction_loss(p_raw, p_internal, c_float, mask=concept_mask)
+        refinement_endpoint_direction_loss = (
+            final_refinement_direction_loss + internal_refinement_direction_loss
+        ) / 2.0
+        positive_preservation_loss = refinement_endpoint_direction_loss
+        concept_state_aug_loss = torch.zeros((), device=p_raw.device, dtype=p_raw.dtype)
+        concept_state_aug_mask = torch.zeros_like(p_raw)
+        concept_state_aug_gt1_high_u_mask = torch.zeros_like(p_raw)
+        concept_state_aug_gt0_high_u_mask = torch.zeros_like(p_raw)
+        concept_state_aug_refined_acc = torch.zeros((), device=p_raw.device, dtype=p_raw.dtype)
+        if (
+            self.current_epoch >= self.stage1_epochs
+            and self.train_time_concept_state_aug
+            and self.concept_aug_ratio > 0.0
+        ):
+            (
+                p_aug,
+                u_aug,
+                concept_state_aug_mask,
+                concept_state_aug_gt1_high_u_mask,
+                concept_state_aug_gt0_high_u_mask,
+            ) = self._apply_concept_state_aug(p_raw, u_raw, c_float, concept_mask=concept_mask)
+            p_aug_refined, _ = self.refine_concepts(p_aug, u_aug)
+            concept_state_aug_supervision_mask = concept_state_aug_mask * concept_mask
+            denom = concept_state_aug_supervision_mask.sum()
+            if denom > 0:
+                concept_state_aug_loss = balanced_binary_cross_entropy(
+                    p_aug_refined,
+                    c_float,
+                    mask=concept_state_aug_supervision_mask,
+                )
+                aug_correct = ((p_aug_refined >= 0.5) == (c_float >= 0.5)).float()
+                concept_state_aug_refined_acc = (
+                    aug_correct * concept_state_aug_supervision_mask
+                ).sum() / denom.clamp_min(1.0)
+        direct_refined_concept_loss = natural_refined_concept_loss + concept_state_aug_loss
+        relation_direction_terms = [
+            relation_direction_loss(
+                p_input=step_stats["p_input"],
+                relation_pred=step_stats["relation_pred"],
+                target=c_float,
+                mass_gate=step_stats["mass_gate"],
+                mask=concept_mask,
             )
-            logits_y_raw_for_loss = self.task_head_raw(p_raw_for_task_loss)
-            p_refined_for_task_loss, _ = self.refine_concepts(
-                p_raw_for_task_loss, u_raw_for_task_loss
-            )
-            logits_y_refined_for_loss = self.task_head_refined(p_refined_for_task_loss)
+            for step_stats in relation_out["refine_stats"]
+        ]
+        if len(relation_direction_terms) > 0:
+            relation_consensus_direction_loss = sum(relation_direction_terms) / len(relation_direction_terms)
         else:
-            train_intervention_mask = torch.zeros_like(p_raw)
-            p_refined_for_task_loss = p_refined
-            logits_y_raw_for_loss = logits_y_raw
-            logits_y_refined_for_loss = logits_y_refined
+            relation_consensus_direction_loss = p_raw.new_zeros(())
+        refined_concept_loss = (
+            self.coef_refined_concept_bce * natural_refined_concept_loss
+            + self.coef_refined_concept_aug_bce * concept_state_aug_loss
+            + self.coef_refinement_direction * refinement_endpoint_direction_loss
+            + self.coef_relation_direction * relation_consensus_direction_loss
+        )
 
-        raw_task_loss = F.cross_entropy(logits_y_raw_for_loss, y)
-        refined_task_loss = F.cross_entropy(logits_y_refined_for_loss, y)
-        refined_h1_task_loss = F.cross_entropy(self.task_head_raw(p_refined_for_task_loss), y)
-        refined_concept_loss = F.binary_cross_entropy(p_refined, c_float)
         consistency_loss = concept_consistency_loss(p_raw, p_refined)
 
         L_co = co_occurrence_loss(p_refined, A_co)
@@ -777,7 +877,20 @@ class ReCBM(pl.LightningModule):
             current_epoch=self.current_epoch,
             total_epoch=self.opt_cfgs.max_epochs,
             annealing_start=0.01,
+            mask=concept_mask,
         )
+        uncertainty_error_loss = concept_uncertainty_error_loss(
+            p_raw=p_raw,
+            u_raw=u_raw,
+            c_true=c_float,
+            mask=concept_mask,
+        )
+        if self.uncertainty_loss_type == "error_bce":
+            uncertainty_total_loss = self.coef_uncertainty_error * uncertainty_error_loss
+        elif self.uncertainty_loss_type == "au":
+            uncertainty_total_loss = self.coef_au * au_loss
+        else:
+            uncertainty_total_loss = torch.zeros((), device=p_raw.device, dtype=p_raw.dtype)
 
         losses = {
             "concept_total_loss": concept_total_loss,
@@ -787,10 +900,20 @@ class ReCBM(pl.LightningModule):
             "refined_task_loss": refined_task_loss,
             "refined_h1_task_loss": refined_h1_task_loss,
             "refined_concept_loss": refined_concept_loss,
+            "direct_refined_concept_loss": direct_refined_concept_loss,
+            "natural_refined_concept_loss": natural_refined_concept_loss,
+            "positive_preservation_loss": positive_preservation_loss,
+            "refinement_endpoint_direction_loss": refinement_endpoint_direction_loss,
+            "relation_direction_loss": relation_consensus_direction_loss,
+            "final_refinement_direction_loss": final_refinement_direction_loss,
+            "internal_refinement_direction_loss": internal_refinement_direction_loss,
+            "concept_state_aug_loss": concept_state_aug_loss,
             "consistency_loss": consistency_loss,
             "relation_core_loss": relation_core_loss,
             "logic_loss": logic_loss,
             "au_loss": au_loss,
+            "uncertainty_error_loss": uncertainty_error_loss,
+            "uncertainty_total_loss": uncertainty_total_loss,
             "L_co": L_co,
             "L_imp": L_imp,
             "L_exc": L_exc,
@@ -806,10 +929,25 @@ class ReCBM(pl.LightningModule):
             "refined_task_loss": refined_task_loss.detach(),
             "refined_h1_task_loss": refined_h1_task_loss.detach(),
             "refined_concept_loss": refined_concept_loss.detach(),
+            "direct_refined_concept_loss": direct_refined_concept_loss.detach(),
+            "natural_refined_concept_loss": natural_refined_concept_loss.detach(),
+            "positive_preservation_loss": positive_preservation_loss.detach(),
+            "refinement_endpoint_direction_loss": refinement_endpoint_direction_loss.detach(),
+            "relation_direction_loss": relation_consensus_direction_loss.detach(),
+            "final_refinement_direction_loss": final_refinement_direction_loss.detach(),
+            "internal_refinement_direction_loss": internal_refinement_direction_loss.detach(),
+            "concept_state_aug_loss": concept_state_aug_loss.detach(),
+            "concept_state_aug_ratio": concept_state_aug_mask.detach().mean(),
+            "concept_state_aug_gt1_high_u_ratio": concept_state_aug_gt1_high_u_mask.detach().mean(),
+            "concept_state_aug_gt0_high_u_ratio": concept_state_aug_gt0_high_u_mask.detach().mean(),
+            "concept_state_aug_refined_acc": concept_state_aug_refined_acc.detach(),
+            "concept_supervision_coverage": concept_mask.detach().mean(),
             "consistency_loss": consistency_loss.detach(),
             "relation_core_loss": relation_core_loss.detach(),
             "logic_loss": logic_loss.detach(),
             "au_loss": au_loss.detach(),
+            "uncertainty_error_loss": uncertainty_error_loss.detach(),
+            "uncertainty_total_loss": uncertainty_total_loss.detach(),
             "L_co": L_co.detach(),
             "L_imp": L_imp.detach(),
             "L_exc": L_exc.detach(),
@@ -830,6 +968,18 @@ class ReCBM(pl.LightningModule):
             "delta_imp_abs": relation_out["delta_imp_abs"],
             "delta_exc_abs": relation_out["delta_exc_abs"],
             "delta_total_abs": relation_out["delta_total_abs"],
+            "positive_evidence_mean": relation_out["positive_evidence_mean"],
+            "negative_evidence_mean": relation_out["negative_evidence_mean"],
+            "evidence_mass_mean": relation_out["evidence_mass_mean"],
+            "mass_gate_mean": relation_out["mass_gate_mean"],
+            "update_gate_mean": relation_out["update_gate_mean"],
+            "relation_pred_mean": relation_out["relation_pred_mean"],
+            "receiver_violation_mean": relation_out["receiver_violation_mean"],
+            "source_violation_mean": relation_out["source_violation_mean"],
+            "positive_direction_evidence_mean": relation_out["positive_direction_evidence_mean"],
+            "negative_direction_evidence_mean": relation_out["negative_direction_evidence_mean"],
+            "positive_direction_gate_mean": relation_out["positive_direction_gate_mean"],
+            "negative_direction_gate_mean": relation_out["negative_direction_gate_mean"],
             "reliable_incoming_violation_mean": relation_out["reliable_incoming_violation_mean"],
             "disagreement_score_mean": relation_out["disagreement_score_mean"],
             "neighbor_support_mean": relation_out["neighbor_support_mean"],
@@ -838,7 +988,6 @@ class ReCBM(pl.LightningModule):
             "final_disagreement_score_mean": relation_out["final_disagreement_score_mean"],
             "initial_neighbor_support_mean": relation_out["initial_neighbor_support_mean"],
             "final_neighbor_support_mean": relation_out["final_neighbor_support_mean"],
-            "initial_low_support_mean": relation_out["initial_low_support_mean"],
             "initial_effective_disagreement_score_mean": relation_out["initial_effective_disagreement_score_mean"],
             "final_effective_disagreement_score_mean": relation_out["final_effective_disagreement_score_mean"],
             "co_disagreement_mean": relation_out["co_disagreement_mean"],
@@ -854,13 +1003,15 @@ class ReCBM(pl.LightningModule):
             "source_reliable_violation_coef": torch.exp(self.concept_relation_net.log_source_reliable_violation_coef).detach(),
             "anchor_certainty_coef": torch.exp(self.concept_relation_net.log_anchor_certainty_coef).detach(),
             "anchor_disagreement_coef": torch.exp(self.concept_relation_net.log_anchor_disagreement_coef).detach(),
-            "anchor_low_support_coef": torch.exp(self.concept_relation_net.log_anchor_low_support_coef).detach(),
-            "anchor_receiver_release_coef": torch.exp(self.concept_relation_net.log_anchor_receiver_release_coef).detach(),
-            "anchor_low_support_threshold": p_raw.new_tensor(self.concept_relation_net.anchor_low_support_threshold),
             "receiver_bias": self.concept_relation_net.receiver_bias.detach(),
             "source_bias": self.concept_relation_net.source_bias.detach(),
             "anchor_bias": self.concept_relation_net.anchor_bias.detach(),
-            "train_intervention_ratio": train_intervention_mask.detach().mean(),
+            "co_positive_evidence_weight": torch.exp(self.concept_relation_net.log_co_positive_evidence_weight).detach(),
+            "co_negative_evidence_weight": torch.exp(self.concept_relation_net.log_co_negative_evidence_weight).detach(),
+            "imp_positive_evidence_weight": torch.exp(self.concept_relation_net.log_imp_positive_evidence_weight).detach(),
+            "imp_negative_evidence_weight": torch.exp(self.concept_relation_net.log_imp_negative_evidence_weight).detach(),
+            "exc_negative_evidence_weight": torch.exp(self.concept_relation_net.log_exc_negative_evidence_weight).detach(),
+            **self.concept_relation_net._relation_scale_stats(),
         }
         return losses, logs, y.detach(), c_float.detach(), out
 
@@ -887,7 +1038,7 @@ class ReCBM(pl.LightningModule):
             total_loss = (
                 self.concept_weight * losses["concept_total_loss"]
                 + self.task_weight * losses["raw_task_loss"]
-                + self.coef_au * losses["au_loss"]
+                + losses["uncertainty_total_loss"]
             )
             opt_concept.zero_grad()
             opt_raw_task_head.zero_grad()
@@ -900,8 +1051,7 @@ class ReCBM(pl.LightningModule):
             stage2_loss_terms = [
                 self.task_weight * losses["refined_task_loss"],
                 self.coef_refined_h1_task * losses["refined_h1_task_loss"],
-                self.coef_refined_concept * losses["refined_concept_loss"],
-                self.relation_weight * losses["relation_core_loss"],
+                losses["refined_concept_loss"],
                 self.coef_consistency * losses["consistency_loss"],
                 self.coef_logic * losses["logic_loss"],
             ]
@@ -912,7 +1062,7 @@ class ReCBM(pl.LightningModule):
             if not self.freeze_pre_concept_model:
                 stage2_loss_terms.extend([
                     self.concept_weight * losses["concept_total_loss"],
-                    self.coef_au * losses["au_loss"],
+                    losses["uncertainty_total_loss"],
                 ])
             total_loss = sum(stage2_loss_terms)
 
@@ -944,7 +1094,7 @@ class ReCBM(pl.LightningModule):
         return total_loss.detach()
 
     def validation_step(self, batch):
-        x, _, _ = batch
+        x, _, _, _ = self._unpack_batch(batch)
         out = self.forward(x)
         return {
             "y_raw": torch.softmax(out["logits_y_raw"], dim=1).detach(),
@@ -959,6 +1109,35 @@ class ReCBM(pl.LightningModule):
     def predict_step(self, batch):
         return None
 
+    def _relation_strength_parameter_names(self):
+        a_names = {"A_co_raw", "A_imp_raw", "A_exc_raw"}
+        scale_names = {"A_co_scale_raw", "A_imp_scale_raw", "A_exc_scale_raw"}
+        lambda_names = {"log_lambda_co", "log_lambda_imp", "log_lambda_exc"}
+        evidence_names = {
+            "log_co_positive_evidence_weight",
+            "log_co_negative_evidence_weight",
+            "log_imp_positive_evidence_weight",
+            "log_imp_negative_evidence_weight",
+            "log_exc_negative_evidence_weight",
+        }
+        return a_names, scale_names, lambda_names, evidence_names
+
+    def _apply_relation_strength_mode(self):
+        a_names, scale_names, lambda_names, evidence_names = self._relation_strength_parameter_names()
+        relation_net = self.concept_relation_net
+        with torch.no_grad():
+            if self.trainable_A:
+                for name in scale_names | lambda_names | evidence_names:
+                    param = getattr(relation_net, name)
+                    param.zero_()
+        for name, param in relation_net.named_parameters():
+            if name in a_names:
+                param.requires_grad = bool(self.trainable_A)
+            elif name in scale_names:
+                param.requires_grad = (not self.trainable_A) and relation_net.trainable_relation_scale
+            elif name in lambda_names or name in evidence_names:
+                param.requires_grad = not self.trainable_A
+
     def on_fit_start(self):
         self._load_oracle_task_head_init()
 
@@ -968,7 +1147,7 @@ class ReCBM(pl.LightningModule):
         if not os.path.exists(self.A_init_path):
             raise FileNotFoundError(f"A_init_path not found: {self.A_init_path}")
 
-        ckpt = torch.load(self.A_init_path, map_location="cpu")
+        ckpt = torch.load(self.A_init_path, map_location="cpu", weights_only=True)
         dm = self.trainer.datamodule
         if ckpt.get("concept_names") is not None and hasattr(dm, "concept_list"):
             assert ckpt["concept_names"] == dm.concept_list, "Concept order mismatch!"
@@ -977,6 +1156,13 @@ class ReCBM(pl.LightningModule):
             self.concept_relation_net.A_co_raw.copy_(ckpt["A_co_raw_init"].to(self.concept_relation_net.A_co_raw.device))
             self.concept_relation_net.A_imp_raw.copy_(ckpt["A_imp_raw_init"].to(self.concept_relation_net.A_imp_raw.device))
             self.concept_relation_net.A_exc_raw.copy_(ckpt["A_exc_raw_init"].to(self.concept_relation_net.A_exc_raw.device))
+            stats = ckpt.get("stats", {})
+            if isinstance(stats, dict) and stats.get("P1") is not None:
+                prior = stats["P1"].to(
+                    device=self.concept_relation_net.concept_prior.device,
+                    dtype=self.concept_relation_net.concept_prior.dtype,
+                ).clamp(0.0, 1.0)
+                self.concept_relation_net.concept_prior.copy_(prior)
         print(f"[A_init] loaded from {self.A_init_path}", flush=True)
 
     def on_train_epoch_start(self):
@@ -1006,10 +1192,7 @@ class ReCBM(pl.LightningModule):
                 for layer in self.concept_context_generators:
                     layer.eval()
 
-            if not self.trainable_A:
-                self.concept_relation_net.A_co_raw.requires_grad = False
-                self.concept_relation_net.A_imp_raw.requires_grad = False
-                self.concept_relation_net.A_exc_raw.requires_grad = False
+            self._apply_relation_strength_mode()
 
         self.train_y_true = []
         self.train_y_pred_raw = []
@@ -1071,14 +1254,17 @@ class ReCBM(pl.LightningModule):
         # ==============================
         # Stage2: refined task head + relation network
         # ==============================
+        a_names, scale_names, lambda_names, evidence_names = self._relation_strength_parameter_names()
         if self.trainable_A:
-            relation_params = list(self.concept_relation_net.parameters())
+            frozen_strength_names = scale_names | lambda_names | evidence_names
         else:
-            frozen_A_names = {"A_co_raw", "A_imp_raw", "A_exc_raw"}
-            relation_params = [
-                p for name, p in self.concept_relation_net.named_parameters()
-                if name not in frozen_A_names
-            ]
+            frozen_strength_names = set(a_names)
+            if not self.concept_relation_net.trainable_relation_scale:
+                frozen_strength_names.update(scale_names)
+        relation_params = [
+            p for name, p in self.concept_relation_net.named_parameters()
+            if name not in frozen_strength_names
+        ]
         refine_path_params = relation_params + list(self.task_head_refined.parameters())
         opt_refine_path = torch.optim.AdamW(
             refine_path_params,

@@ -1,0 +1,13 @@
+{
+  "method": "jcbm",
+  "exp_name": "cub112",
+  "dataset": "cub_112",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.8460322618484497,
+    "c_f1": 0.7514376640319824,
+    "y_acc": 0.6755264066275457,
+    "y_f1": 0.6631626420845237
+  }
+}

@@ -29,7 +29,12 @@ class BaseComparisonCBM(nn.Module):
         raise NotImplementedError
 
     def concept_loss(self, out, c_true, **kwargs):
-        return F.binary_cross_entropy(out["c_prob"], c_true.float())
+        mask = kwargs.get("concept_mask", None)
+        loss = F.binary_cross_entropy(out["c_prob"], c_true.float(), reduction="none")
+        if mask is None:
+            return loss.mean()
+        mask = mask.to(device=loss.device, dtype=loss.dtype)
+        return (loss * mask).sum() / mask.sum().clamp_min(1e-8)
 
     def task_loss(self, out, y_true, **kwargs):
         return F.cross_entropy(out["y_logits"], y_true)
@@ -58,7 +63,11 @@ class ConceptEmbeddingModel(BaseComparisonCBM):
         self.emb_dim = int(emb_dim)
         self.shared_prob_gen = bool(shared_prob_gen)
         self.embedding_activation = embedding_activation
-        self.encoder, n_features = get_backbones(cfgs.model.backbone)
+        self.encoder, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
         def _embedding_activation():
             if self.embedding_activation is None or str(self.embedding_activation).lower() == "none":
                 return []

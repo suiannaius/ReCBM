@@ -16,13 +16,12 @@ model:
   freeze_raw_task_head_stage2: false
   train_raw_task_loss_stage2: true
   initialize_refined_head_from_raw_head: true
-  train_time_intervention: false
-
-  p_int: 0.3
-  intervention_uncertainty_value: 0.0
-  anchor_low_support_threshold: 0.2
 
   trainable_A: false
+  trainable_relation_scale: true
+  relation_scale_max: 3.0
+  train_time_concept_state_aug: false
+  concept_aug_ratio: 0.1
   learnable_update_scale: true
   freeze_pre_concept_model: true
 
@@ -33,13 +32,18 @@ model:
   coef_raw_task_stage2: 1.0
   coef_refined_h1_task: 1.0
   coef_task_loss: 1.0
-  coef_cocnept_loss: 5.0
-  coef_refined_concept: 5.0
+  coef_concept_loss: 1.0
+  coef_refined_concept_bce: 10.0
+  coef_refined_concept_aug_bce: 10.0
+  coef_refinement_direction: 10.0
+  coef_relation_direction: 10.0
   
   relation_weight: 1.0
   coef_consistency: 0.0
   coef_logic: 0.1
-  coef_au: 1.0
+  uncertainty_loss_type: error_bce
+  coef_uncertainty_error: 10.0
+  coef_au: 10.0
 
 
 # logger configs
@@ -60,4 +64,4 @@ xlxs:
 opt:
   lr_f: 5.0e-4
   lr_g: 5.0e-4
-  max_epochs: 100
+  max_epochs: 150

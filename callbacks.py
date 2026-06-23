@@ -8,6 +8,125 @@ from pathlib import Path
 from pytorch_lightning.callbacks import Callback, LearningRateMonitor, ModelCheckpoint
 from metrics import compute_metric
 
+def _json_safe_config(obj):
+    try:
+        from omegaconf import OmegaConf
+        if OmegaConf.is_config(obj):
+            return OmegaConf.to_container(obj, resolve=True)
+    except Exception:
+        pass
+
+    if isinstance(obj, dict):
+        return {str(k): _json_safe_config(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe_config(v) for v in obj]
+    if isinstance(obj, (str, int, float, bool)) or obj is None:
+        return obj
+    if hasattr(obj, "items"):
+        return {str(k): _json_safe_config(v) for k, v in obj.items()}
+    if hasattr(obj, "__dict__"):
+        return {
+            str(k): _json_safe_config(v)
+            for k, v in vars(obj).items()
+            if not str(k).startswith("_")
+        }
+    return str(obj)
+
+
+def _get_model_config(pl_module):
+    if hasattr(pl_module, "hparams") and "cfgs" in pl_module.hparams:
+        return _json_safe_config(pl_module.hparams["cfgs"])
+    for attr in ["cfgs", "configs"]:
+        if hasattr(pl_module, attr):
+            return _json_safe_config(getattr(pl_module, attr))
+    return None
+
+
+def _nested_get(obj, path, default=None):
+    cur = obj
+    for part in path.split("."):
+        if isinstance(cur, dict):
+            if part not in cur:
+                return default
+            cur = cur[part]
+        else:
+            if not hasattr(cur, part):
+                return default
+            cur = getattr(cur, part)
+    return cur
+
+
+def _key_hparams(config):
+    if config is None:
+        return {}
+    keys = [
+        "exp_name",
+        "seed",
+        "device",
+        "model.backbone",
+        "model.A_init_path",
+        "model.oracle_task_head_init_path",
+        "model.refined_concept_loss_balanced",
+        "model.train_time_denoising",
+        "model.denoising_balance_corruption_by_label",
+        "model.denoising_balance_clean_uncertain_by_label",
+        "model.denoising_corruption_ratio",
+        "model.denoising_gt_ratio",
+        "model.denoising_clean_uncertain_ratio",
+        "model.denoising_corrupt_uncertainty_value",
+        "model.denoising_gt_uncertainty_value",
+        "model.denoising_clean_uncertain_value",
+        "model.denoising_false_negative_value",
+        "model.denoising_false_positive_value",
+        "model.denoising_corruption_mode",
+        "model.init_update_scale",
+        "model.num_refine_steps",
+        "model.stage1_epochs",
+        "model.trainable_A",
+        "model.learnable_update_scale",
+        "model.freeze_pre_concept_model",
+        "model.coef_kl",
+        "model.coef_raw_task_stage2",
+        "model.coef_refined_h1_task",
+        "model.coef_denoising_refined_task",
+        "model.coef_denoising_refined_h1_task",
+        "model.coef_denoising_refined_concept",
+        "model.coef_denoising_repair",
+        "model.coef_denoising_clean_uncertain",
+        "model.coef_denoising_direction",
+        "model.denoising_direction_margin",
+        "model.denoising_clean_direction_margin",
+        "model.coef_task_loss",
+        "model.coef_concept_loss",
+        "model.coef_refined_concept_bce",
+        "model.coef_refined_concept_aug_bce",
+        "model.coef_refinement_direction",
+        "model.coef_relation_direction",
+        "model.coef_logic",
+        "model.coef_au",
+        "model.coef_uncertainty_error",
+        "model.coef_uncertainty_rank",
+        "model.uncertainty_rank_margin",
+        "model.coef_uncertainty_tail_rank",
+        "model.uncertainty_tail_rank_margin",
+        "model.uncertainty_tail_rank_fraction",
+        "data.dataset",
+        "data.batch_size",
+        "data.img_size",
+        "data.n_concepts",
+        "data.n_classes",
+        "data.label_col",
+        "opt.lr_f",
+        "opt.lr_g",
+        "opt.max_epochs",
+    ]
+    out = {}
+    for key in keys:
+        value = _nested_get(config, key)
+        if value is not None:
+            out[key] = value
+    return out
+
 
 class ComputeMetric(Callback):
 
@@ -24,9 +143,16 @@ class ComputeMetric(Callback):
         self.c_refined_pred = []
         self.c_true = []
 
+    def _unpack_batch(self, batch):
+        if len(batch) == 4:
+            _, y, c, _ = batch
+        else:
+            _, y, c = batch
+        return y, c
+
     # ========== VALIDATION ==========
     def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-        _, y, c = batch
+        y, c = self._unpack_batch(batch)
         self.y_raw_pred.append(outputs["y_raw"].detach().cpu())
         self.y_refined_pred.append(outputs["y_refined"].detach().cpu())
         self.c_raw_pred.append(outputs["c_raw"].detach().cpu())
@@ -39,7 +165,7 @@ class ComputeMetric(Callback):
 
     # ========== TEST ==========
     def on_test_batch_end(self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0):
-        _, y, c = batch
+        y, c = self._unpack_batch(batch)
         self.y_raw_pred.append(outputs["y_raw"].detach().cpu())
         self.y_refined_pred.append(outputs["y_refined"].detach().cpu())
         self.c_raw_pred.append(outputs["c_raw"].detach().cpu())
@@ -50,7 +176,7 @@ class ComputeMetric(Callback):
     def on_test_epoch_end(self, trainer, pl_module):
         metrics = self._compute_and_log(pl_module, stage="test")
         checkpoint_label = getattr(trainer, "_test_checkpoint_label", "unknown")
-        self._save_test_metrics(trainer, metrics, checkpoint_label=checkpoint_label)
+        self._save_test_metrics(trainer, pl_module, metrics, checkpoint_label=checkpoint_label)
 
     # ========== SHARED ==========
     def _compute_and_log(self, pl_module, stage):
@@ -97,7 +223,7 @@ class ComputeMetric(Callback):
             f"{stage}/y_refined_f1": float(y_refined_f1),
         }
 
-    def _save_test_metrics(self, trainer, metrics, checkpoint_label="unknown"):
+    def _save_test_metrics(self, trainer, pl_module, metrics, checkpoint_label="unknown"):
         exp_name = self.exp_name
         if exp_name is None:
             exp_name = getattr(getattr(trainer, "datamodule", None), "exp_name", None)
@@ -119,9 +245,12 @@ class ComputeMetric(Callback):
             "y_raw_acc": metrics["test/y_raw_acc"],
             "y_raw_f1": metrics["test/y_raw_f1"],
         }
+        config = _get_model_config(pl_module)
         payload = {
             "exp_name": str(exp_name),
             "checkpoint": str(checkpoint_label),
+            "key_hparams": _key_hparams(config),
+            "config": config,
             "metrics": report_metrics,
         }
         with open(out_path, "w", encoding="utf-8") as f:
@@ -223,6 +352,38 @@ class ExtractRelations(Callback):
         print(f"[ExtractRelations] Saved {len(relations)} relations to {self.save_path}")
 
 
+class FixedCheckpointCleanup(Callback):
+    def __init__(self, dirpath):
+        self.dirpath = Path(dirpath)
+
+    def on_fit_start(self, trainer, pl_module):
+        self.dirpath.mkdir(parents=True, exist_ok=True)
+        for pattern in ("*.ckpt", "*.pt"):
+            for path in self.dirpath.glob(pattern):
+                path.unlink()
+
+
+class FixedPtModelCheckpoint(ModelCheckpoint):
+    FILE_EXTENSION = ".pt"
+
+
+class FixedLastCheckpoint(Callback):
+    def __init__(self, dirpath, filename="last.pt"):
+        self.dirpath = Path(dirpath)
+        self.filename = filename
+        self.last_model_path = str(self.dirpath / self.filename)
+
+    def _save(self, trainer):
+        self.dirpath.mkdir(parents=True, exist_ok=True)
+        trainer.save_checkpoint(self.last_model_path, weights_only=True)
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        self._save(trainer)
+
+    def on_train_end(self, trainer, pl_module):
+        self._save(trainer)
+
+
 def get_callbacks(cfgs):
     callbacks = [
         ComputeMetric(exp_name=cfgs.exp_name),
@@ -239,24 +400,18 @@ def get_callbacks(cfgs):
         callbacks.append(LearningRateMonitor(logging_interval="epoch"))
 
     if cfgs.ckpt.saving:
-        # Save checkpoint for both refined and raw path task heads
-        callbacks.append(ModelCheckpoint(
-            dirpath=f"{cfgs.ckpt.save_dir}/{cfgs.exp_name}",
+        ckpt_dir = f"{cfgs.ckpt.save_dir}/{cfgs.exp_name}"
+        callbacks.append(FixedCheckpointCleanup(ckpt_dir))
+        callbacks.append(FixedPtModelCheckpoint(
+            dirpath=ckpt_dir,
             monitor="validation/y_refined_acc",
             mode="max",
             save_top_k=1,
-            save_last=True,
+            save_last=False,
             save_weights_only=True,
-            filename="best-{epoch:02d}-{validation/y_refined_acc:.4f}",
+            filename="best",
+            enable_version_counter=False,
         ))
-        # callbacks.append(ModelCheckpoint(
-        #     dirpath=f"{cfgs.ckpt.save_dir}/{cfgs.exp_name}",
-        #     monitor="validation/y_raw_acc",
-        #     mode="max",
-        #     save_top_k=1,
-        #     save_last=True,
-        #     save_weights_only=True,
-        #     filename="best_raw-{epoch:02d}-{validation/y_raw_acc:.4f}",
-        # ))
+        callbacks.append(FixedLastCheckpoint(ckpt_dir))
 
     return callbacks

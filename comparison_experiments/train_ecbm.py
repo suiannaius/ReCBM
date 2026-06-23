@@ -82,8 +82,11 @@ def run_epoch(model, loader, device, loss_label, loss_concept, args, optimizer=N
     concept_correct = concept_total = 0
 
     iterator = tqdm(loader, leave=False, desc="train" if is_train else "eval")
-    for x, y, c in iterator:
+    for batch in iterator:
+        x, y, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, y, c = x.to(device), y.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         # Faithful to official LitModel: validation and test also call is_train=True.
         out_xy, out_cy, out_c = model(x, c, is_train=True, use_cy=True)
         cls_loss = loss_label(out_xy, y)
@@ -208,8 +211,11 @@ def official_gradient_inference_metrics(cfgs, checkpoint_path, loader, device, a
         parameter.requires_grad_(False)
 
     pred_y_all, true_y_all, pred_c_all, true_c_all = [], [], [], []
-    for x, y, c in tqdm(loader, leave=False, desc="official gradient inference"):
+    for batch in tqdm(loader, leave=False, desc="official gradient inference"):
+        x, y, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, y, c = x.to(device), y.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         batch_size = x.shape[0]
         # Match official GradientInference.inference initialization.
         model.energy_model.y_prob = torch.nn.Parameter(

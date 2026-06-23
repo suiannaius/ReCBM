@@ -1,0 +1,13 @@
+{
+  "method": "scbm",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.9994722008705139,
+    "c_f1": 0.9993055462837219,
+    "y_acc": 0.9763333333333334,
+    "y_f1": 0.9760222323680656
+  }
+}

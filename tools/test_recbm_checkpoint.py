@@ -26,16 +26,13 @@ def build_configs(config_argv):
 def resolve_checkpoint(configs, ckpt_arg):
     ckpt_dir = Path(configs.ckpt.save_dir) / configs.exp_name
     if ckpt_arg == "last":
-        return ckpt_dir / "last.ckpt", "last"
+        return ckpt_dir / "last.pt", "last"
     if ckpt_arg == "best":
-        matches = sorted(ckpt_dir.glob("best-*.ckpt"))
-        if len(matches) != 1:
-            raise FileNotFoundError(f"Expected exactly one best checkpoint in {ckpt_dir}, found {len(matches)}.")
-        return matches[0], "best"
+        return ckpt_dir / "best.pt", "best"
 
     ckpt_path = Path(ckpt_arg)
     label = ckpt_path.stem
-    if label.startswith("best-"):
+    if label.startswith("best-") or label == "best":
         label = "best"
     return ckpt_path, label
 

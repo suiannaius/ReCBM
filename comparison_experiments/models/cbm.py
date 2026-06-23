@@ -29,7 +29,12 @@ class BaseComparisonCBM(nn.Module):
         raise NotImplementedError
 
     def concept_loss(self, out, c_true, **kwargs):
-        return F.binary_cross_entropy(out["c_prob"], c_true.float())
+        mask = kwargs.get("concept_mask", None)
+        loss = F.binary_cross_entropy(out["c_prob"], c_true.float(), reduction="none")
+        if mask is None:
+            return loss.mean()
+        mask = mask.to(device=loss.device, dtype=loss.dtype)
+        return (loss * mask).sum() / mask.sum().clamp_min(1e-8)
 
     def task_loss(self, out, y_true, **kwargs):
         return F.cross_entropy(out["y_logits"], y_true)
@@ -54,7 +59,11 @@ class StandardCBM(BaseComparisonCBM):
         super().__init__()
         if use_relu and use_sigmoid:
             raise ValueError("Official joint CBM permits at most one of use_relu/use_sigmoid.")
-        self.encoder, n_features = get_backbones(cfgs.model.backbone)
+        self.encoder, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
         self.concept_head = nn.Linear(n_features, cfgs.data.n_concepts)
         self.task_head = TaskHead(cfgs.data.n_concepts, cfgs.data.n_classes, hidden_dim)
         self.register_buffer("concept_loss_weights", torch.ones(cfgs.data.n_concepts))
@@ -98,7 +107,15 @@ class StandardCBM(BaseComparisonCBM):
 
     def concept_loss(self, out, c_true, **kwargs):
         raw = F.binary_cross_entropy_with_logits(out["c_logits"], c_true.float(), reduction="none")
-        return (raw.mean(dim=0) * self.concept_loss_weights).mean()
+        mask = kwargs.get("concept_mask", None)
+        if mask is None:
+            per_concept = raw.mean(dim=0)
+        else:
+            mask = mask.to(device=raw.device, dtype=raw.dtype)
+            per_concept = (raw * mask).sum(dim=0) / mask.sum(dim=0).clamp_min(1e-8)
+        valid = torch.ones_like(per_concept, dtype=torch.bool) if mask is None else mask.sum(dim=0) > 0
+        weighted = per_concept * self.concept_loss_weights
+        return weighted[valid].mean() if valid.any() else raw.new_zeros(())
 
     def task_outputs_from_concepts(self, c_prob, x=None, out=None):
         return {"y_logits": self.task_head(self._task_input_from_prob(c_prob))}

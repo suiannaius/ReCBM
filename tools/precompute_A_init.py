@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from configs import get_configs
 from data import get_datamodules
+from tools.A_init import build_A_init_from_scores
 from tools.A_init import init_gnn_A_from_loader
 from tools.A_init import logit
 from tqdm import tqdm
@@ -61,12 +62,7 @@ def parse_args():
     p.add_argument("--max_batches", type=int, default=-1, help="-1 uses all train batches")
     p.add_argument("--laplace", type=float, default=1.0)
     p.add_argument("--min_support_count", type=int, default=5)
-    p.add_argument(
-        "--chexpert_min_pair_count",
-        type=int,
-        default=50,
-        help="CheXpert-only: minimum pairwise observed samples for relation initialization.",
-    )
+    p.add_argument("--wilson_z", type=float, default=1.96)
     p.add_argument("--eps", type=float, default=1e-6)
     args, _unknown = p.parse_known_args()
     return args
@@ -101,7 +97,6 @@ def build_chexpert_A_init(configs, args):
     neg = torch.tensor(negatives.to_numpy(dtype="float32"))
 
     C = len(concept_names)
-    eye = torch.eye(C, dtype=pos.dtype)
     laplace = float(args.laplace)
 
     pair_count = obs.t() @ obs
@@ -117,50 +112,76 @@ def build_chexpert_A_init(configs, args):
     cnt_i1_with_j_observed = cnt11 + cnt10
     cnt_j1_with_i_observed = cnt11 + cnt01
 
+    pair_count_safe = pair_count.clamp_min(1.0)
+    pi_pair = cnt_i1_with_j_observed / pair_count_safe
+    pj_pair = cnt_j1_with_i_observed / pair_count_safe
+    p11 = cnt11 / pair_count_safe
+    p10 = cnt10 / pair_count_safe
+    p01 = cnt01 / pair_count_safe
+    p00 = (pair_count - cnt11 - cnt10 - cnt01).clamp_min(0.0) / pair_count_safe
+
+    e11 = pi_pair * pj_pair
+    e10 = pi_pair * (1.0 - pj_pair)
+    e01 = (1.0 - pi_pair) * pj_pair
+    lower11 = (pi_pair + pj_pair - 1.0).clamp_min(0.0)
+    lower10 = (pi_pair - pj_pair).clamp_min(0.0)
+    lower01 = (pj_pair - pi_pair).clamp_min(0.0)
+
+    P1 = (cnt1 + laplace) / (obs.sum(dim=0) + 2.0 * laplace)
     Pj_given_i = (cnt11 + laplace) / (cnt_i1_with_j_observed + 2.0 * laplace)
     Pnotj_given_i = (cnt10 + laplace) / (cnt_i1_with_j_observed + 2.0 * laplace)
     Pi_given_j = (cnt11 + laplace) / (cnt_j1_with_i_observed + 2.0 * laplace)
     Pnoti_given_j = (cnt01 + laplace) / (cnt_j1_with_i_observed + 2.0 * laplace)
 
-    cond_support_mask = (
-        (cnt_i1_with_j_observed >= args.min_support_count)
-        & (cnt_j1_with_i_observed >= args.min_support_count)
+    relation_stats = {
+        "N": int(pair_count.max().item()) if pair_count.numel() > 0 else 0,
+        "N_pair": pair_count,
+        "C": C,
+        "cnt1": cnt1,
+        "cnt0": cnt0,
+        "cnt11": cnt11,
+        "cnt10": cnt10,
+        "cnt01": cnt01,
+        "cnt00": (pair_count - cnt11 - cnt10 - cnt01).clamp_min(0.0),
+        "P1": P1,
+        "p_i": pi_pair,
+        "p_j": pj_pair,
+        "p11": p11,
+        "p10": p10,
+        "p01": p01,
+        "p00": p00,
+        "e11": e11,
+        "e10": e10,
+        "e01": e01,
+        "lower11": lower11,
+        "lower10": lower10,
+        "lower01": lower01,
+        "Pj_given_i": Pj_given_i,
+        "Pnotj_given_i": Pnotj_given_i,
+        "Pi_given_j": Pi_given_j,
+        "Pnoti_given_j": Pnoti_given_j,
+    }
+    A_co, A_imp, A_exc = build_A_init_from_scores(
+        relation_stats,
+        min_support_count=args.min_support_count,
+        wilson_z=args.wilson_z,
+        eps=args.eps,
     )
-    pair_support_mask = pair_count >= args.chexpert_min_pair_count
-    support_mask = (cond_support_mask & pair_support_mask).float()
-
-    A_co = Pj_given_i * Pi_given_j
-    A_imp = Pj_given_i * (1.0 - Pi_given_j)
-    A_exc = torch.minimum(Pnotj_given_i, Pnoti_given_j)
-
-    A_co = (A_co * support_mask * (1.0 - eye)).clamp(0.0, 1.0)
-    A_imp = (A_imp * support_mask * (1.0 - eye)).clamp(0.0, 1.0)
-    A_exc = (A_exc * support_mask * (1.0 - eye)).clamp(0.0, 1.0)
 
     A_co_raw = logit(A_co, eps=args.eps)
     A_imp_raw = logit(A_imp, eps=args.eps)
     A_exc_raw = logit(A_exc, eps=args.eps)
 
     stats = {
+        **relation_stats,
         "N_rows": len(df),
         "observed_count": obs.sum(dim=0),
-        "cnt1": cnt1,
-        "cnt0": cnt0,
         "pair_count": pair_count,
-        "cnt11": cnt11,
-        "cnt10": cnt10,
-        "cnt01": cnt01,
-        "cnt_i1_with_j_observed": cnt_i1_with_j_observed,
-        "cnt_j1_with_i_observed": cnt_j1_with_i_observed,
-        "Pj_given_i": Pj_given_i,
-        "Pnotj_given_i": Pnotj_given_i,
-        "Pi_given_j": Pi_given_j,
-        "Pnoti_given_j": Pnoti_given_j,
-        "support_mask": support_mask,
         "min_support_count": int(args.min_support_count),
-        "min_pair_count": int(args.chexpert_min_pair_count),
+        "wilson_z": float(args.wilson_z),
         "nan_policy": "pairwise_ignore_nan_and_uncertain_minus_one",
     }
+
 
     print(
         f"[CheXpert A_init] using {train_csv} with pairwise NaN/-1 masking: "
@@ -215,6 +236,7 @@ def main():
             max_batches=max_batches,
             laplace=args.laplace,
             min_support_count=args.min_support_count,
+            wilson_z=args.wilson_z,
             eps=args.eps,
             save_path=None,
         )

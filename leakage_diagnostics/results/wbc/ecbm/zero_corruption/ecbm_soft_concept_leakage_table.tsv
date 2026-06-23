@@ -1,2 +1,0 @@
-actual_corruption_ratio	clean_c_f1	base_c_f1	refined_soft_c_f1	refined_binary_c_f1	clean_y_acc	base_y_acc	refined_soft_y_acc	refined_binary_y_acc	base_to_refined_soft_c_f1_delta	base_to_refined_binary_c_f1_delta	base_to_refined_soft_task_acc_delta	base_to_refined_binary_task_acc_delta
-0.000000	0.919426	0.919426	0.921842	0.921842	0.987093	0.987093	0.986447	0.986447	0.002416	0.002416	-0.000645	-0.000645

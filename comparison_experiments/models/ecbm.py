@@ -95,7 +95,10 @@ class OfficialEBMGL(nn.Module):
 
         y_embed = self.y_embedding.unsqueeze(0).repeat(bs, 1, 1)
         if not is_training:
-            y_prob = self.smx(self.y_prob)
+            if self.y_prob.dim() == 1:
+                y_prob = torch.softmax(self.y_prob, dim=0).view(1, self.num_classes, 1)
+            else:
+                y_prob = self.smx(self.y_prob)
             y_embed = torch.sum(y_prob * y_embed, dim=1)
         y_embed = F.normalize(y_embed, p=2, dim=-1)
         x_embed = self.dropout(self.xy_fc1(x))
@@ -108,7 +111,11 @@ class OfficialEBMGL(nn.Module):
         c_embed = self.c_embedding.unsqueeze(0).repeat(bs, 1, 1)
         c_embed_cy = c_embed
         if not is_training:
-            c_prob = self.smx_c(self.c_prob)
+            if self.c_prob.dim() == 1:
+                c_pos = torch.sigmoid(self.c_prob).view(1, self.n_concepts, 1)
+                c_prob = torch.cat([c_pos, 1.0 - c_pos], dim=2)
+            else:
+                c_prob = self.smx_c(self.c_prob)
             c_embed = c_embed[:, :self.n_concepts] * c_prob[:, :, 0:1] + c_embed[:, self.n_concepts:] * c_prob[:, :, 1:2]
         c_embed = F.normalize(c_embed, p=2, dim=-1)
         x_embed = x_embed[:, None, :].expand_as(c_embed)
@@ -171,7 +178,11 @@ class OfficialEBMGL(nn.Module):
 class OfficialECBM(nn.Module):
     def __init__(self, cfgs, hid_size=512, cy_perturb_prob=0.2, cy_permute_prob=0.2):
         super().__init__()
-        self.backbone, n_features = get_backbones(cfgs.model.backbone)
+        self.backbone, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
         self.energy_model = OfficialEBMGL(
             n_classes=int(cfgs.data.n_classes),
             input_size=n_features,

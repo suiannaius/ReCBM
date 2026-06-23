@@ -96,10 +96,13 @@ def train_probcbm_epoch(model, loader, optimizer, device, stage, warm=False):
         p.requires_grad = not warm
     total = 0.0
     count = 0
-    for x, y, c in tqdm(loader, desc=f"probcbm {stage}", leave=False):
+    for batch in tqdm(loader, desc=f"probcbm {stage}", leave=False):
+        x, y, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, y, c = x.to(device), y.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         out = model(x, c_true=c, stage=stage)
-        concept_loss = model.concept_loss(out, c)
+        concept_loss = model.concept_loss(out, c, concept_mask=concept_mask)
         task_loss = model.task_loss(out, y)
         loss = concept_loss if stage == "concept" else task_loss
         optimizer.zero_grad()

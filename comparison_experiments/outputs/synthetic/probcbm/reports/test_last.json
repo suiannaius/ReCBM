@@ -1,0 +1,12 @@
+{
+  "method": "probcbm",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.9999721646308899,
+    "c_f1": 0.9999541640281677,
+    "y_acc": 0.9796666666666667,
+    "y_f1": 0.9794719067794883
+  }
+}

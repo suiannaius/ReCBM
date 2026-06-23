@@ -4,16 +4,12 @@ exp_name: cub112
 
 model:
   A_init_path: ./A_inits/cub112_Ainit.pt
-  train_time_intervention: true
   oracle_task_head_init_path: checkpoints/oracle_task_heads/cub112_task_head.pt
   
-  init_update_scale: 0.5
   num_refine_steps: 10
 
-  coef_refined_h1_task: 5.0
-  coef_task_loss: 1.0
-  coef_cocnept_loss: 1.0
-  coef_refined_concept: 1.0
+  trainable_A: true
+  train_time_concept_state_aug: true
 
 data:
   dataset: cub_112

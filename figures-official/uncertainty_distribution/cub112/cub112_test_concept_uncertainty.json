@@ -1,0 +1,188 @@
+{
+  "experiment": "concept_uncertainty_distribution",
+  "config": {
+    "dataset": "cub112",
+    "configs": "configs/cub_112.yaml",
+    "ckpt": "checkpoints/cub112/last.ckpt",
+    "split": "test",
+    "num_batches": -1,
+    "save_dir": "/home/suian/CBM/figures/uncertainty_distribution/cub112",
+    "save_prefix": "cub112",
+    "seed": 42,
+    "normalize": "count"
+  },
+  "summary": {
+    "n_samples": 5794,
+    "n_concepts": 112,
+    "n_positions": 648928,
+    "correct_concept_positions": 620630,
+    "wrong_concept_positions": 28298,
+    "concept_acc": 0.9563926458358765,
+    "concept_f1": 0.913979172706604,
+    "uncertainty_mean": 0.15185408294200897,
+    "uncertainty_std": 0.09394842386245728,
+    "uncertainty_min": 0.023022212088108063,
+    "uncertainty_max": 0.9999997615814209,
+    "uncertainty_median": 0.12417317926883698,
+    "uncertainty_mean_on_correct_concepts": 0.14366067945957184,
+    "uncertainty_median_on_correct_concepts": 0.12086021900177002,
+    "uncertainty_mean_on_wrong_concepts": 0.3315509259700775,
+    "uncertainty_median_on_wrong_concepts": 0.31018728017807007,
+    "bins": [
+      {
+        "bin": "[0.0,0.1)",
+        "count": 212317,
+        "percent": 32.718113565757676
+      },
+      {
+        "bin": "[0.1,0.2)",
+        "count": 302795,
+        "percent": 46.66080058188273
+      },
+      {
+        "bin": "[0.2,0.3)",
+        "count": 84882,
+        "percent": 13.080341732827064
+      },
+      {
+        "bin": "[0.3,0.4)",
+        "count": 33215,
+        "percent": 5.118441491197791
+      },
+      {
+        "bin": "[0.4,0.5)",
+        "count": 10859,
+        "percent": 1.6733751664283247
+      },
+      {
+        "bin": "[0.5,0.6)",
+        "count": 2663,
+        "percent": 0.4103691010404852
+      },
+      {
+        "bin": "[0.6,0.7)",
+        "count": 723,
+        "percent": 0.11141451748113813
+      },
+      {
+        "bin": "[0.7,0.8)",
+        "count": 423,
+        "percent": 0.06518442724000197
+      },
+      {
+        "bin": "[0.8,0.9)",
+        "count": 349,
+        "percent": 0.05378100498052173
+      },
+      {
+        "bin": "[0.9,1.0]",
+        "count": 702,
+        "percent": 0.1081784111642586
+      }
+    ],
+    "bins_correct": [
+      {
+        "bin": "[0.0,0.1)",
+        "count": 212181,
+        "percent": 34.188002513574915
+      },
+      {
+        "bin": "[0.1,0.2)",
+        "count": 298854,
+        "percent": 48.15332806986449
+      },
+      {
+        "bin": "[0.2,0.3)",
+        "count": 75845,
+        "percent": 12.22064676216103
+      },
+      {
+        "bin": "[0.3,0.4)",
+        "count": 24316,
+        "percent": 3.9179543367223633
+      },
+      {
+        "bin": "[0.4,0.5)",
+        "count": 6922,
+        "percent": 1.115318305592704
+      },
+      {
+        "bin": "[0.5,0.6)",
+        "count": 1542,
+        "percent": 0.24845721283212222
+      },
+      {
+        "bin": "[0.6,0.7)",
+        "count": 403,
+        "percent": 0.06493401865845995
+      },
+      {
+        "bin": "[0.7,0.8)",
+        "count": 215,
+        "percent": 0.0346422183909898
+      },
+      {
+        "bin": "[0.8,0.9)",
+        "count": 170,
+        "percent": 0.027391521518457054
+      },
+      {
+        "bin": "[0.9,1.0]",
+        "count": 182,
+        "percent": 0.029325040684465783
+      }
+    ],
+    "bins_wrong": [
+      {
+        "bin": "[0.0,0.1)",
+        "count": 136,
+        "percent": 0.4805993356420949
+      },
+      {
+        "bin": "[0.1,0.2)",
+        "count": 3941,
+        "percent": 13.926779277687467
+      },
+      {
+        "bin": "[0.2,0.3)",
+        "count": 9037,
+        "percent": 31.935119089688317
+      },
+      {
+        "bin": "[0.3,0.4)",
+        "count": 8899,
+        "percent": 31.44745211675737
+      },
+      {
+        "bin": "[0.4,0.5)",
+        "count": 3937,
+        "percent": 13.912644003109762
+      },
+      {
+        "bin": "[0.5,0.6)",
+        "count": 1121,
+        "percent": 3.961410700402855
+      },
+      {
+        "bin": "[0.6,0.7)",
+        "count": 320,
+        "percent": 1.1308219662166936
+      },
+      {
+        "bin": "[0.7,0.8)",
+        "count": 208,
+        "percent": 0.735034278040851
+      },
+      {
+        "bin": "[0.8,0.9)",
+        "count": 179,
+        "percent": 0.6325535373524631
+      },
+      {
+        "bin": "[0.9,1.0]",
+        "count": 520,
+        "percent": 1.8375856951021274
+      }
+    ]
+  }
+}

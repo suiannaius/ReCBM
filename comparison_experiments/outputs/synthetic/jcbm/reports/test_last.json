@@ -1,0 +1,12 @@
+{
+  "method": "jcbm",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.748555600643158,
+    "c_f1": 0.7026036381721497,
+    "y_acc": 0.9996666666666667,
+    "y_f1": 0.9996762837288259
+  }
+}

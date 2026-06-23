@@ -1,0 +1,13 @@
+{
+  "method": "ecbm",
+  "exp_name": "cub112",
+  "dataset": "cub_112",
+  "checkpoint": "last.pt",
+  "inference": "official_gradient_inference",
+  "metrics": {
+    "c_acc": 0.9602605700492859,
+    "c_f1": 0.925685703754425,
+    "y_acc": 0.7209181912323093,
+    "y_f1": 0.7189731556357905
+  }
+}

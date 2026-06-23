@@ -1,0 +1,13 @@
+{
+  "method": "cem",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.9923332333564758,
+    "c_f1": 0.9908532500267029,
+    "y_acc": 0.997,
+    "y_f1": 0.9969853132515762
+  }
+}

@@ -10,6 +10,7 @@ import torch
 from eval_common import (
     parse_eval_args_common,
     set_eval_seed,
+    unpack_batch,
     build_configs_from_remaining_argv,
     build_model_and_datamodule,
     get_eval_dataloader,
@@ -19,6 +20,7 @@ from eval_common import (
     refine_concepts_from_prob,
     add_state_metrics,
     concat_tensor_list,
+    run_quiet_subprocess,
 )
 
 
@@ -120,10 +122,10 @@ def run_ratio_sweep(common_args, exp_args):
                 "--save-path",
                 ratio_path,
             ]
-            print("\n" + "=" * 100)
+            # print("\n" + "=" * 100)
             print(f"[sweep] running intervention_ratio={ratio}")
-            print("=" * 100)
-            subprocess.run(cmd, check=True)
+            # print("=" * 100)
+            run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
             with open(table_path, "r", encoding="utf-8") as f:
@@ -325,7 +327,7 @@ def main():
         if common_args.num_batches > 0 and batch_idx >= common_args.num_batches:
             break
 
-        x, y, c_gt = batch
+        x, y, c_gt, _ = unpack_batch(batch)
         x = x.to(device)
         y = y.to(device)
         c_gt = c_gt.to(device).float()
@@ -496,8 +498,6 @@ def main():
         },
     }
 
-    print_key_metrics(summary, experiment="recovery_concept_intervention")
-    print_table_metrics(summary)
     save_table_tsv(summary, get_ordered_table_keys(), common_args.save_path)
     save_json(result, common_args.save_path)
 

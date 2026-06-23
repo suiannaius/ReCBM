@@ -29,7 +29,12 @@ class BaseComparisonCBM(nn.Module):
         raise NotImplementedError
 
     def concept_loss(self, out, c_true, **kwargs):
-        return F.binary_cross_entropy(out["c_prob"], c_true.float())
+        mask = kwargs.get("concept_mask", None)
+        loss = F.binary_cross_entropy(out["c_prob"], c_true.float(), reduction="none")
+        if mask is None:
+            return loss.mean()
+        mask = mask.to(device=loss.device, dtype=loss.dtype)
+        return (loss * mask).sum() / mask.sum().clamp_min(1e-8)
 
     def task_loss(self, out, y_true, **kwargs):
         return F.cross_entropy(out["y_logits"], y_true)
@@ -170,14 +175,25 @@ class ProbCBM(BaseComparisonCBM):
         self.use_neg_concept = bool(use_neg_concept)
         self.vib_beta = float(vib_beta)
 
-        encoder, n_features = get_backbones(cfgs.model.backbone)
+        encoder, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
         self.encoder = encoder
         self.feature_dim = int(n_features)
-        self.stem = nn.Sequential(
-            nn.Conv2d(self.feature_dim, self.embed_dim * self.n_concepts, kernel_size=1),
-            nn.BatchNorm2d(self.embed_dim * self.n_concepts),
-            nn.ReLU(inplace=True),
-        )
+        self.is_vector_backbone = str(cfgs.model.backbone) in {"mlp", "vector_mlp"}
+        if self.is_vector_backbone:
+            self.stem = nn.Sequential(
+                nn.Linear(self.feature_dim, self.embed_dim * self.n_concepts),
+                nn.ReLU(inplace=True),
+            )
+        else:
+            self.stem = nn.Sequential(
+                nn.Conv2d(self.feature_dim, self.embed_dim * self.n_concepts, kernel_size=1),
+                nn.BatchNorm2d(self.embed_dim * self.n_concepts),
+                nn.ReLU(inplace=True),
+            )
         self.mean_head = nn.ModuleList(
             [PIENet(1, self.embed_dim, self.embed_dim, self.embed_dim) for _ in range(self.n_concepts)]
         )
@@ -212,11 +228,16 @@ class ProbCBM(BaseComparisonCBM):
 
     def predict_concept_dist(self, x):
         bsz = x.shape[0]
-        feature = self.stem(self._forward_feature_map(x))
-        feature_avg = self.encoder.avgpool(feature).flatten(1)
-        spatial = feature.shape[-2] * feature.shape[-1]
-        feature_seq = feature.view(bsz, self.n_concepts, self.embed_dim, spatial).transpose(2, 3)
-        feature_avg = feature_avg.view(bsz, self.n_concepts, self.embed_dim)
+        if self.is_vector_backbone:
+            feature = self.stem(self.encoder(x)).view(bsz, self.n_concepts, self.embed_dim)
+            feature_avg = feature
+            feature_seq = feature.unsqueeze(2)
+        else:
+            feature = self.stem(self._forward_feature_map(x))
+            feature_avg = self.encoder.avgpool(feature).flatten(1)
+            spatial = feature.shape[-2] * feature.shape[-1]
+            feature_seq = feature.view(bsz, self.n_concepts, self.embed_dim, spatial).transpose(2, 3)
+            feature_avg = feature_avg.view(bsz, self.n_concepts, self.embed_dim)
         pred_mean = torch.stack(
             [head(feature_avg[:, i], feature_seq[:, i])[0] for i, head in enumerate(self.mean_head)], dim=1
         )
@@ -227,7 +248,12 @@ class ProbCBM(BaseComparisonCBM):
         return pred_mean, pred_logsigma
 
     def match_prob(self, sampled_image_features, sampled_attr_features, reduction="none"):
-        distance = batchwise_cdist(sampled_image_features, sampled_attr_features)
+        if sampled_image_features.dim() == 4 and sampled_attr_features.dim() == 4:
+            distance = torch.sqrt(
+                ((sampled_image_features.unsqueeze(1) - sampled_attr_features.unsqueeze(0)) ** 2).sum(-1) + 1e-6
+            )
+        else:
+            distance = batchwise_cdist(sampled_image_features, sampled_attr_features)
         if self.use_neg_concept:
             distance = distance.permute(0, 2, 3, 1)
             logits = -self.negative_scale.view(1, -1, 1, 1) * distance

@@ -1,0 +1,42 @@
+{
+  "n_concepts": 12,
+  "n_classes": 4,
+  "hidden_dim": null,
+  "dataset": "synthetic",
+  "best_epoch": 30,
+  "train_metrics": {
+    "acc": 0.97425,
+    "f1": 0.9742729376088564,
+    "loss": 0.06996280699968338
+  },
+  "val_metrics": {
+    "acc": 0.975,
+    "f1": 0.9750777412726256,
+    "loss": 0.07213764637708664
+  },
+  "test_metrics": {
+    "acc": 0.977,
+    "f1": 0.9766994370319348,
+    "loss": 0.061736755073070526
+  },
+  "class_weights": [
+    0.986517608165741,
+    0.9884678721427917,
+    1.0023387670516968,
+    1.0235414505004883
+  ],
+  "script_args": {
+    "configs": "configs/synthetic.yaml",
+    "device": "auto",
+    "seed": 42,
+    "epochs": 100,
+    "lr": 0.01,
+    "weight_decay": 0.0001,
+    "batch_size": 256,
+    "patience": 50,
+    "hidden_dim": null,
+    "dropout": 0.0,
+    "no_class_weights": false,
+    "save_path": "checkpoints/oracle_task_heads/synthetic_task_head.pt"
+  }
+}

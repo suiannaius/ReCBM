@@ -1,0 +1,13 @@
+{
+  "method": "cem",
+  "exp_name": "cub112",
+  "dataset": "cub_112",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_y_acc",
+  "metrics": {
+    "c_acc": 0.912212073802948,
+    "c_f1": 0.8096163868904114,
+    "y_acc": 0.7138419054193994,
+    "y_f1": 0.7126961895656879
+  }
+}

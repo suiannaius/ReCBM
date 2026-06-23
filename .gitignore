@@ -18,7 +18,6 @@ logs/
 
 # Experiment outputs and generated analysis artifacts
 eval_results/
-comparison_experiments/outputs/
 xlxs/
 *.xlsx
 relations/
@@ -34,5 +33,12 @@ env/
 .DS_Store
 
 case_study/results/
-z_scripts*.txt
+# z_scripts*.txt
 .vscode/
+
+# Oversized checkpoints stay local unless Git LFS is configured
+comparison_experiments/outputs/*/ecbm/checkpoints/*.pt
+
+# Model checkpoints stay local unless Git LFS is configured
+*.pt
+*.ckpt

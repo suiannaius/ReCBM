@@ -25,6 +25,8 @@ from eval_common import (
     add_violation_metrics,
     print_key_metrics,
     set_eval_seed,
+    unpack_batch,
+    run_quiet_subprocess,
 )
 
 
@@ -33,6 +35,7 @@ def get_ordered_table_keys():
         "y_raw_h1_acc",
         "y_raw_missing_h1_acc",
         "y_raw_missing_refined_h1_acc",
+        "y_raw_missing_h2_acc",
         "y_raw_missing_refined_h2_acc",
         "y_raw_refined_h2_acc",
         "c_raw_acc",
@@ -43,8 +46,8 @@ def get_ordered_table_keys():
         "c_raw_missing_f1",
         "c_raw_missing_refined_f1",
         "c_raw_refined_f1",
-        "masked_c_raw_missing_to_c_raw_missing_refined_wrong_to_correct_rate",
-        "masked_c_raw_missing_to_c_raw_missing_refined_correct_to_wrong_rate",
+        "masked_c_raw_missing_to_c_raw_missing_refined_wrong_to_correct_count_per_sample",
+        "masked_c_raw_missing_to_c_raw_missing_refined_correct_to_wrong_count_per_sample",
         "masked_c_raw_missing_acc",
         "masked_c_raw_missing_l1_gt",
         "masked_c_raw_missing_refined_acc",
@@ -191,10 +194,10 @@ def run_ratio_sweep(common_args, exp_args):
                 "--save-path",
                 ratio_path,
             ]
-            print("\n" + "=" * 100)
+            # print("\n" + "=" * 100)
             print(f"[sweep] running missing_ratio={ratio}")
-            print("=" * 100)
-            subprocess.run(cmd, check=True)
+            # print("=" * 100)
+            run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
             with open(table_path, "r", encoding="utf-8") as f:
@@ -263,7 +266,7 @@ def main():
         if common_args.num_batches > 0 and batch_idx >= common_args.num_batches:
             break
 
-        x, y, c = batch
+        x, y, c, _ = unpack_batch(batch)
         x = x.to(device)
         y = y.to(device)
         c = c.to(device).float()
@@ -327,12 +330,6 @@ def main():
                 u_raw_refined_missing,
             )
 
-        print(
-            f"[batch {batch_idx}] "
-            f"raw_mask_ratio={raw_mask.float().mean().item():.4f}, "
-            f"y_raw_h1_acc={(predict_y_h1(model, c_raw).argmax(1) == y).float().mean().item():.4f}, "
-            f"y_raw_missing_h1_acc={(predict_y_h1(model, c_raw_missing).argmax(1) == y).float().mean().item():.4f}, "
-        )
 
         for key, value in [
             ("y", y), ("c", c),
@@ -441,7 +438,6 @@ def main():
         "summary": summary,
     }
 
-    print_table_metrics(summary)
     # print_key_metrics(summary, experiment="concept_missing")
     save_table_tsv(summary, get_ordered_table_keys(), common_args.save_path)
     save_json(result, common_args.save_path)

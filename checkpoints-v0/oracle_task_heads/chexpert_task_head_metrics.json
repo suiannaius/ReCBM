@@ -1,0 +1,40 @@
+{
+  "n_concepts": 13,
+  "n_classes": 2,
+  "hidden_dim": null,
+  "dataset": "chexpert",
+  "best_epoch": 0,
+  "train_metrics": {
+    "acc": 0.9421535434210145,
+    "f1": 0.9229915862891835,
+    "loss": 0.27699407935142517
+  },
+  "val_metrics": {
+    "acc": 0.9386573294727628,
+    "f1": 0.9193662148216271,
+    "loss": 0.2798081040382385
+  },
+  "test_metrics": {
+    "acc": 0.9386573294727628,
+    "f1": 0.9193662148216271,
+    "loss": 0.2798081040382385
+  },
+  "class_weights": [
+    0.6423950791358948,
+    2.25567889213562
+  ],
+  "script_args": {
+    "configs": "configs/chexpert.yaml",
+    "device": "auto",
+    "seed": 42,
+    "epochs": 100,
+    "lr": 0.01,
+    "weight_decay": 0.0001,
+    "batch_size": 256,
+    "patience": 50,
+    "hidden_dim": null,
+    "dropout": 0.0,
+    "no_class_weights": false,
+    "save_path": "checkpoints/oracle_task_heads/chexpert_task_head.pt"
+  }
+}

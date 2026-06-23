@@ -1,0 +1,40 @@
+{
+  "n_concepts": 48,
+  "n_classes": 2,
+  "hidden_dim": null,
+  "dataset": "skincon",
+  "best_epoch": 42,
+  "train_metrics": {
+    "acc": 0.734525447042641,
+    "f1": 0.7343626054278168,
+    "loss": 0.5315969586372375
+  },
+  "val_metrics": {
+    "acc": 0.7595628415300546,
+    "f1": 0.7592105263157894,
+    "loss": 0.5468822121620178
+  },
+  "test_metrics": {
+    "acc": 0.7595628415300546,
+    "f1": 0.7592105263157894,
+    "loss": 0.5468822121620178
+  },
+  "class_weights": [
+    1.0566860437393188,
+    0.9490861892700195
+  ],
+  "script_args": {
+    "configs": "configs/skin.yaml",
+    "device": "auto",
+    "seed": 42,
+    "epochs": 100,
+    "lr": 0.01,
+    "weight_decay": 0.0001,
+    "batch_size": 256,
+    "patience": 50,
+    "hidden_dim": null,
+    "dropout": 0.0,
+    "no_class_weights": false,
+    "save_path": "checkpoints/oracle_task_heads/skin_task_head.pt"
+  }
+}

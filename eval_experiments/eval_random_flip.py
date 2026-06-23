@@ -28,6 +28,7 @@ from eval_common import (
     add_violation_metrics,
     print_key_metrics,
     set_eval_seed,
+    unpack_batch,
 )
 
 
@@ -36,6 +37,7 @@ def get_ordered_table_keys():
         "y_raw_h1_acc",
         "y_raw_corrupted_h1_acc",
         "y_raw_corrupted_refined_h1_acc",
+        "y_raw_corrupted_h2_acc",
         "y_raw_corrupted_refined_h2_acc",
         "y_raw_refined_h2_acc",
         "c_raw_acc",
@@ -46,8 +48,8 @@ def get_ordered_table_keys():
         "c_raw_corrupted_f1",
         "c_raw_corrupted_refined_f1",
         "c_raw_refined_f1",
-        "masked_c_raw_corrupted_to_c_raw_corrupted_refined_wrong_to_correct_rate",
-        "masked_c_raw_corrupted_to_c_raw_corrupted_refined_correct_to_wrong_rate",
+        "masked_c_raw_corrupted_to_c_raw_corrupted_refined_wrong_to_correct_count_per_sample",
+        "masked_c_raw_corrupted_to_c_raw_corrupted_refined_correct_to_wrong_count_per_sample",
         "masked_c_raw_corrupted_acc",
         "masked_c_raw_corrupted_l1_gt",
         "masked_c_raw_corrupted_refined_acc",
@@ -130,8 +132,8 @@ def corrupt_concepts_random_flip(
         selected = c_corrupted[mask]
         c_corrupted[mask] = torch.where(
             selected >= threshold,
-            torch.full_like(selected, 0.1),
-            torch.full_like(selected, 0.9),
+            torch.full_like(selected, 0.0),
+            torch.full_like(selected, 1.0),
         )
     elif mode == "swap_side":
         selected = c_corrupted[mask]
@@ -196,6 +198,20 @@ def _strip_arg(argv, name, has_value=True):
     return out
 
 
+
+def _run_quiet_subprocess(cmd):
+    result = subprocess.run(
+        cmd,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        raise subprocess.CalledProcessError(result.returncode, cmd)
+
 def run_ratio_sweep(common_args, exp_args):
     ratios = [float(x.strip()) for x in exp_args.sweep_ratios.split(",") if x.strip() != ""]
     if len(ratios) == 0:
@@ -225,10 +241,10 @@ def run_ratio_sweep(common_args, exp_args):
                 "--save-path",
                 ratio_path,
             ]
-            print("\n" + "=" * 100)
+            # print("\n" + "=" * 100)
             print(f"[sweep] running flip_ratio={ratio}")
-            print("=" * 100)
-            subprocess.run(cmd, check=True)
+            # print("=" * 100)
+            _run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
             with open(table_path, "r", encoding="utf-8") as f:
@@ -285,7 +301,7 @@ def main():
         if common_args.num_batches > 0 and batch_idx >= common_args.num_batches:
             break
 
-        x, y, c = batch
+        x, y, c, _ = unpack_batch(batch)
         x = x.to(device)
         y = y.to(device)
         c = c.to(device).float()
@@ -359,14 +375,6 @@ def main():
                 u_raw_refined_corrupted,
             )
 
-        print(
-            f"[batch {batch_idx}] "
-            f"raw_mask_ratio={raw_mask.float().mean().item():.4f}, "
-            f"y_raw_h1_acc={(predict_y_h1(model, c_raw).argmax(1) == y).float().mean().item():.4f}, "
-            f"y_raw_corrupted_h1_acc={(predict_y_h1(model, c_raw_corrupted).argmax(1) == y).float().mean().item():.4f}, "
-            f"y_raw_corrupted_refined_h1_acc={(predict_y_h1(model, c_raw_corrupted_refined).argmax(1) == y).float().mean().item():.4f}, "
-            f"y_raw_corrupted_refined_h2_acc={(predict_y_h2(model, c_raw_corrupted_refined).argmax(1) == y).float().mean().item():.4f}, "
-        )
 
         for key, value in [
             ("y", y), ("c", c),
@@ -526,7 +534,6 @@ def main():
         "summary": summary,
     }
 
-    print_table_metrics(summary)
     # print_key_metrics(summary, experiment="random_flip")
     save_table_tsv(summary, get_ordered_table_keys(), common_args.save_path)
     save_json(result, common_args.save_path)

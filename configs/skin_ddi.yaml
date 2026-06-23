@@ -1,0 +1,13 @@
+extends: configs/skin.yaml
+
+exp_name: skin_ddi
+
+data:
+  data_dir: /data_nas/DDI
+  dataset: skincon_ddi
+  batch_size: 64
+  img_size: 224
+  img_mean: [0.485, 0.456, 0.406]
+  img_std: [0.229, 0.224, 0.225]
+  n_concepts: 48
+  n_classes: 2

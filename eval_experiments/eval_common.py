@@ -7,6 +7,7 @@ if PROJECT_ROOT not in sys.path:
 
 import json
 import argparse
+import subprocess
 from typing import Dict, Any, List, Optional, Tuple
 
 import torch
@@ -41,7 +42,7 @@ def parse_eval_args_common(description: str):
         if args.ckpt is None:
             if args.exp_name is None:
                 raise ValueError("When --dataset is provided and --ckpt is omitted, --exp-name is required.")
-            args.ckpt = f"checkpoints/{args.exp_name}/last.ckpt"
+            args.ckpt = f"checkpoints/{args.exp_name}/last.pt"
         if args.save_path is None:
             result_group = args.exp_name if args.exp_name is not None else args.dataset
             script_name = os.path.splitext(os.path.basename(sys.argv[0]))[0]
@@ -136,6 +137,16 @@ def get_eval_dataloader(datamodule, split: str = "test"):
     raise ValueError(f"Cannot get dataloader for split={split}")
 
 
+
+
+def unpack_batch(batch):
+    if len(batch) == 4:
+        x, y, c, concept_mask = batch
+    else:
+        x, y, c = batch
+        concept_mask = torch.ones_like(c, dtype=torch.float32)
+    return x, y, c, concept_mask
+
 def save_json(obj: Dict[str, Any], save_path: str):
     save_dir = os.path.dirname(save_path)
     if save_dir != "":
@@ -155,6 +166,20 @@ def save_table_tsv(summary: Dict[str, Any], ordered_keys: List[str], json_save_p
         f.write("\t".join(ordered_keys) + "\n")
         f.write("\t".join(values) + "\n")
     print(f"[saved] {tsv_path}")
+
+
+def run_quiet_subprocess(cmd: List[str]):
+    result = subprocess.run(
+        cmd,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        raise subprocess.CalledProcessError(result.returncode, cmd)
 
 
 # =============================================================================
@@ -592,6 +617,8 @@ def add_masked_transition_rates(
             "correct_before_count",
             "wrong_to_correct_count",
             "correct_to_wrong_count",
+            "wrong_to_correct_count_per_sample",
+            "correct_to_wrong_count_per_sample",
             "wrong_to_correct_rate",
             "correct_to_wrong_rate",
             "wrong_to_correct_rate_over_masked",
@@ -623,6 +650,13 @@ def add_masked_transition_rates(
     summary[f"{prefix}_correct_before_count"] = correct_before_count
     summary[f"{prefix}_wrong_to_correct_count"] = wrong_to_correct_count
     summary[f"{prefix}_correct_to_wrong_count"] = correct_to_wrong_count
+    sample_count = float(c_before.shape[0])
+    summary[f"{prefix}_wrong_to_correct_count_per_sample"] = (
+        wrong_to_correct_count / sample_count if sample_count > 0 else 0.0
+    )
+    summary[f"{prefix}_correct_to_wrong_count_per_sample"] = (
+        correct_to_wrong_count / sample_count if sample_count > 0 else 0.0
+    )
 
     summary[f"{prefix}_wrong_to_correct_rate"] = (
         wrong_to_correct_count / wrong_before_count if wrong_before_count > 0 else 0.0

@@ -1,0 +1,12 @@
+{
+  "method": "probcbm",
+  "exp_name": "wbc_v3",
+  "dataset": "wbcatt",
+  "checkpoint": "last.pt",
+  "metrics": {
+    "c_acc": 0.956343412399292,
+    "c_f1": 0.9174283146858215,
+    "y_acc": 0.9935463052597612,
+    "y_f1": 0.9905882505596735
+  }
+}

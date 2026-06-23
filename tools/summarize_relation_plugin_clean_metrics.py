@@ -19,20 +19,10 @@ HEADER = [
     "dataset",
     "model",
     "source",
-    "checkpoint",
-    "raw_c_acc",
-    "raw_c_f1",
-    "raw_y_acc",
-    "raw_y_f1",
-    "relation_c_acc",
-    "relation_c_f1",
-    "relation_y_acc",
-    "relation_y_f1",
-    "delta_c_acc",
-    "delta_c_f1",
-    "delta_y_acc",
-    "delta_y_f1",
-    "source_path",
+    "c_acc",
+    "c_f1",
+    "y_acc",
+    "y_f1",
 ]
 
 
@@ -47,12 +37,6 @@ def _as_float(value):
     return f"{float(value):.6f}"
 
 
-def _delta(after, before):
-    if after is None or before is None:
-        return ""
-    return f"{float(after) - float(before):.6f}"
-
-
 def _ratio_zero_summary(path: Path):
     obj = _read_json(path)
     ratios = obj.get("ratios", [])
@@ -65,7 +49,7 @@ def _ratio_zero_summary(path: Path):
     raise ValueError(f"No ratio=0 summary found in {path}")
 
 
-def _plugin_row(outputs_root: Path, dataset: str, method_key: str, model_name: str):
+def _plugin_rows(outputs_root: Path, dataset: str, method_key: str, model_name: str):
     path = (
         outputs_root
         / dataset
@@ -90,11 +74,9 @@ def _plugin_row(outputs_root: Path, dataset: str, method_key: str, model_name: s
     relation_y_acc = s.get("y_raw_corrupted_refined_h1_acc")
     relation_y_f1 = s.get("y_raw_corrupted_refined_h1_f1")
 
-    return _format_row(
+    return _format_rows(
         dataset=dataset,
         model=model_name,
-        source="comparison_relation_plugin",
-        checkpoint="",
         raw_c_acc=raw_c_acc,
         raw_c_f1=raw_c_f1,
         raw_y_acc=raw_y_acc,
@@ -103,22 +85,19 @@ def _plugin_row(outputs_root: Path, dataset: str, method_key: str, model_name: s
         relation_c_f1=relation_c_f1,
         relation_y_acc=relation_y_acc,
         relation_y_f1=relation_y_f1,
-        source_path=path,
     )
 
 
-def _recbm_row(eval_root: Path, dataset: str, checkpoint: str):
+def _recbm_rows(eval_root: Path, dataset: str, checkpoint: str):
     path = eval_root / dataset / f"test_metrics_{checkpoint}.json"
     if not path.exists():
         return None
     obj = _read_json(path)
     m = obj.get("metrics", obj)
 
-    return _format_row(
+    return _format_rows(
         dataset=dataset,
         model="ReCBM",
-        source="recbm_eval",
-        checkpoint=checkpoint,
         raw_c_acc=m.get("c_raw_acc"),
         raw_c_f1=m.get("c_raw_f1"),
         raw_y_acc=m.get("y_raw_acc"),
@@ -127,15 +106,12 @@ def _recbm_row(eval_root: Path, dataset: str, checkpoint: str):
         relation_c_f1=m.get("c_f1"),
         relation_y_acc=m.get("y_acc"),
         relation_y_f1=m.get("y_f1"),
-        source_path=path,
     )
 
 
-def _format_row(
+def _format_rows(
     dataset,
     model,
-    source,
-    checkpoint,
     raw_c_acc,
     raw_c_f1,
     raw_y_acc,
@@ -144,26 +120,26 @@ def _format_row(
     relation_c_f1,
     relation_y_acc,
     relation_y_f1,
-    source_path,
 ):
     return [
-        dataset,
-        model,
-        source,
-        checkpoint,
-        _as_float(raw_c_acc),
-        _as_float(raw_c_f1),
-        _as_float(raw_y_acc),
-        _as_float(raw_y_f1),
-        _as_float(relation_c_acc),
-        _as_float(relation_c_f1),
-        _as_float(relation_y_acc),
-        _as_float(relation_y_f1),
-        _delta(relation_c_acc, raw_c_acc),
-        _delta(relation_c_f1, raw_c_f1),
-        _delta(relation_y_acc, raw_y_acc),
-        _delta(relation_y_f1, raw_y_f1),
-        str(source_path),
+        [
+            dataset,
+            model,
+            "baseline",
+            _as_float(raw_c_acc),
+            _as_float(raw_c_f1),
+            _as_float(raw_y_acc),
+            _as_float(raw_y_f1),
+        ],
+        [
+            dataset,
+            model,
+            "relation",
+            _as_float(relation_c_acc),
+            _as_float(relation_c_f1),
+            _as_float(relation_y_acc),
+            _as_float(relation_y_f1),
+        ],
     ]
 
 
@@ -221,16 +197,16 @@ def main():
 
     for dataset in datasets:
         for method_key, model_name in MODEL_ORDER:
-            row = _plugin_row(outputs_root, dataset, method_key, model_name)
-            if row is None:
+            method_rows = _plugin_rows(outputs_root, dataset, method_key, model_name)
+            if method_rows is None:
                 missing.append(f"{dataset}/{method_key}/relation_plugin/hard_flip")
             else:
-                rows.append(row)
-        row = _recbm_row(eval_root, dataset, args.recbm_checkpoint)
-        if row is None:
+                rows.extend(method_rows)
+        recbm_rows = _recbm_rows(eval_root, dataset, args.recbm_checkpoint)
+        if recbm_rows is None:
             missing.append(f"{dataset}/test_metrics_{args.recbm_checkpoint}.json")
         else:
-            rows.append(row)
+            rows.extend(recbm_rows)
 
     out_path = Path(args.out_path)
     _write_tsv(out_path, rows)

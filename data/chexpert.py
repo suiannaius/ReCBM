@@ -31,6 +31,7 @@ class CheXpertDataset(Dataset):
             raise KeyError(f"CheXpert concept columns not found: {missing}")
         for concept in self.concept_list:
             values = pd.to_numeric(self.data_frame[concept], errors="coerce")
+            self.data_frame[f"{concept}__mask"] = values.isin([0, 1]).astype(float)
             # CheXpert NaN means unmentioned/blank for these observations, so use U-Zeros.
             # Rows with uncertain labels (-1) should already be removed for supervised splits;
             # the clamp keeps inference-only uncertain rows tensor-compatible if requested.
@@ -49,8 +50,9 @@ class CheXpertDataset(Dataset):
         if self.transform:
             image = self.transform(image)
         concepts = torch.FloatTensor([row[c] for c in self.concept_list])
+        concept_mask = torch.FloatTensor([row[f"{c}__mask"] for c in self.concept_list])
         label = int(row[self.label_col])
-        return image, label, concepts
+        return image, label, concepts, concept_mask
 
 
 class CheXpertDataModule(pl.LightningDataModule):
@@ -68,6 +70,18 @@ class CheXpertDataModule(pl.LightningDataModule):
         self.num_workers = int(getattr(cfgs.data, "num_workers", 4))
         self.filter_uncertain_splits = set(getattr(cfgs.data, "filter_uncertain_splits", ["train", "valid", "test"]))
         self.deduplicate_patient_images = bool(getattr(cfgs.data, "deduplicate_patient_images", False))
+        self.subsample_enabled = bool(getattr(cfgs.data, "subsample_enabled", False))
+        self.subsample_seed = int(getattr(cfgs.data, "subsample_seed", 42))
+        self.subsample_fractions = {
+            "train": getattr(cfgs.data, "subsample_train_fraction", None),
+            "valid": getattr(cfgs.data, "subsample_valid_fraction", None),
+            "test": getattr(cfgs.data, "subsample_test_fraction", None),
+        }
+        self.subsample_sizes = {
+            "train": getattr(cfgs.data, "subsample_train_size", None),
+            "valid": getattr(cfgs.data, "subsample_valid_size", None),
+            "test": getattr(cfgs.data, "subsample_test_size", None),
+        }
 
         self.train_df_raw = pd.read_csv(self.metadata_dir / "train.csv")
         self.valid_df_raw = pd.read_csv(self.metadata_dir / "valid.csv")
@@ -111,6 +125,37 @@ class CheXpertDataModule(pl.LightningDataModule):
         patient_ids = self._patient_ids(df)
         return df.loc[~patient_ids.duplicated()].copy()
 
+    def _subsample_split_df(self, df, split):
+        if (not self.subsample_enabled) or df.empty:
+            return df
+
+        requested_size = self.subsample_sizes.get(split)
+        requested_fraction = self.subsample_fractions.get(split)
+        if requested_size is None and requested_fraction is None:
+            return df
+
+        if requested_size is not None:
+            sample_size = min(int(requested_size), len(df))
+        else:
+            fraction = float(requested_fraction)
+            if not 0.0 < fraction <= 1.0:
+                raise ValueError(
+                    f"data.subsample_{split}_fraction must be in (0, 1], got {fraction}"
+                )
+            sample_size = max(1, int(round(len(df) * fraction)))
+
+        if sample_size >= len(df):
+            return df
+
+        # Split-specific offset keeps train/valid/test samples deterministic but distinct.
+        split_offset = {"train": 0, "valid": 1, "test": 2}.get(split, 3)
+        sampled = df.sample(
+            n=sample_size,
+            random_state=self.subsample_seed + split_offset,
+            replace=False,
+        )
+        return sampled.sort_index().copy()
+
     def _prepare_split_df(self, df, split):
         df = df.copy()
         uncertain_mask = self._uncertain_mask(df)
@@ -121,10 +166,14 @@ class CheXpertDataModule(pl.LightningDataModule):
         if self.deduplicate_patient_images:
             df = self._deduplicate_by_patient(df)
         dedup_removed = before_dedup - len(df)
+        before_subsample = len(df)
+        df = self._subsample_split_df(df, split)
+        subsample_removed = before_subsample - len(df)
         print(
             f"[CheXpertDataModule] split={split} total={len(uncertain_mask)} "
             f"uncertain={int(uncertain_mask.sum())} "
-            f"dedup_removed={dedup_removed} used={len(df)}",
+            f"dedup_removed={dedup_removed} "
+            f"subsample_removed={subsample_removed} used={len(df)}",
             flush=True,
         )
         return df, uncertain_df

@@ -23,7 +23,6 @@ try:
         build_uncertainty_for_corruption,
         extract_raw_concepts,
         get_eval_dataloader,
-        predict_y_h1,
         predict_y_h2,
         refine_concepts_from_prob,
         set_eval_seed,
@@ -43,6 +42,7 @@ DATASET_TO_CONFIG = {
     "wbc": "configs/wbc.yaml",
     "chexpert": "configs/chexpert.yaml",
     "cub112": "configs/cub_112.yaml",
+    "synthetic": "configs/synthetic.yaml",
 }
 
 
@@ -81,6 +81,7 @@ class CaseCandidate:
     concept_l1_after: float
     task_gt_prob_before: float
     task_gt_prob_after: float
+    task_wrong_to_correct: bool
     note: str
     reference_label: str
 
@@ -91,13 +92,16 @@ def parse_args():
     )
     parser.add_argument(
         "--datasets",
-        default="skin,wbc,chexpert,cub112",
-        help="Comma-separated dataset names: skin,wbc,chexpert,cub112.",
+        default="wbc,cub112,synthetic",
+        help="Comma-separated dataset names: skin,wbc,chexpert,cub112,synthetic.",
     )
     parser.add_argument(
         "--experiments",
-        default="flip,missing,uncertainty_recovery",
-        help="Comma-separated experiments: flip,missing,uncertainty_recovery.",
+        default="raw_refinement",
+        help=(
+            "Comma-separated experiments: raw_refinement,flip,missing,"
+            "uncertainty_recovery,random_uncertainty_recovery."
+        ),
     )
     parser.add_argument("--split", default="test", choices=["test", "val", "validation"])
     parser.add_argument("--output-dir", default="case_study/results")
@@ -110,6 +114,10 @@ def parse_args():
     parser.add_argument("--missing-value", type=float, default=0.5)
     parser.add_argument("--recovery-corruption-ratio", type=float, default=1.0)
     parser.add_argument("--recovery-intervention-ratio", type=float, default=1.0)
+    parser.add_argument("--random-recovery-ratio", type=float, default=0.5)
+    parser.add_argument("--random-recovery-correct-ratio-scale", type=float, default=0.33)
+    parser.add_argument("--random-recovery-corruption-ratio", type=float, default=0.3)
+    parser.add_argument("--random-recovery-uncertainty-target", type=float, default=1.0)
     parser.add_argument("--wrong-low-uncertainty-threshold", type=float, default=0.2)
     parser.add_argument("--correct-high-uncertainty-threshold", type=float, default=0.8)
     parser.add_argument("--top-concepts", type=int, default=10)
@@ -176,11 +184,35 @@ def class_names_from_datamodule(datamodule, n_classes: int) -> List[str]:
     return [str(x) for x in names]
 
 
+SYNTHETIC_DISPLAY_NAMES = {
+    "密码验证通过": "password verified",
+    "多因素验证通过": "MFA verified",
+    "已登记设备": "registered device",
+    "新设备": "new device",
+    "常用地点": "usual location",
+    "异常地点": "unusual location",
+    "失败次数达到阈值": "failed attempts threshold",
+    "账号已锁定": "account locked",
+    "登录成功": "login success",
+    "管理员账号": "admin account",
+    "执行管理员操作": "admin action",
+    "被策略拦截": "blocked by policy",
+    "正常访问": "normal access",
+    "凭证异常": "credential anomaly",
+    "设备或地点异常": "device/location anomaly",
+    "策略拦截或高权限风险": "policy block / privilege risk",
+}
+
+
+def display_name(name: str) -> str:
+    return SYNTHETIC_DISPLAY_NAMES.get(str(name), str(name))
+
+
 def label_name(class_names: Sequence[str], idx: Optional[int]) -> str:
     if idx is None:
         return "None"
     if 0 <= idx < len(class_names):
-        return f"{idx}: {class_names[idx]}"
+        return f"{idx}: {display_name(class_names[idx])}"
     return str(idx)
 
 
@@ -324,9 +356,7 @@ def make_candidate(
     y_cpu = y.detach().cpu()
     y_before_cpu = y_before.detach().cpu()
     y_after_cpu = y_after.detach().cpu()
-    wrong_to_correct = (y_before_cpu != y_cpu) & (y_after_cpu == y_cpu)
-    if not bool(wrong_to_correct.item()):
-        return None
+    task_wrong_to_correct = bool(((y_before_cpu != y_cpu) & (y_after_cpu == y_cpu)).item())
 
     c_gt_cpu = c_gt.detach().cpu()
     c_before_cpu = c_before.detach().cpu()
@@ -346,6 +376,8 @@ def make_candidate(
     repaired_count = int(repair.sum().item())
     improved_count = int(improved.sum().item())
     positive_improved_count = int(positive_improved.sum().item())
+    if repaired_count == 0:
+        return None
     pos_to_neg_count = int(p2n.sum().item())
     neg_to_pos_count = int(n2p.sum().item())
     margin_gain = float(
@@ -362,10 +394,30 @@ def make_candidate(
     balance = min(pos_to_neg_count, neg_to_pos_count)
     balance_bonus = 260.0 * balance
     direction_bonus = 8.0 * (pos_to_neg_count + neg_to_pos_count)
+    task_bonus = 5000.0 if task_wrong_to_correct else 0.0
+    prob_gain = task_gt_prob_after - task_gt_prob_before
     if positive_only:
-        score = 100.0 * positive_improved_count + 2.0 * repaired_count + 3.0 * improved_count + 5.0 * l1_gain + margin_gain
+        score = (
+            task_bonus
+            + 100.0 * positive_improved_count
+            + 2.0 * repaired_count
+            + 3.0 * improved_count
+            + 5.0 * l1_gain
+            + margin_gain
+            + prob_gain
+        )
     else:
-        score = 10.0 * repaired_count + 3.0 * improved_count + 4.0 * positive_improved_count + direction_bonus + balance_bonus + 5.0 * l1_gain + margin_gain
+        score = (
+            task_bonus
+            + 10.0 * repaired_count
+            + 3.0 * improved_count
+            + 4.0 * positive_improved_count
+            + direction_bonus
+            + balance_bonus
+            + 5.0 * l1_gain
+            + margin_gain
+            + prob_gain
+        )
         if balance > 0:
             score += 1500.0
         if experiment == "uncertainty_recovery" and repaired_count > 0:
@@ -405,6 +457,7 @@ def make_candidate(
         concept_l1_after=concept_l1_after,
         task_gt_prob_before=task_gt_prob_before,
         task_gt_prob_after=task_gt_prob_after,
+        task_wrong_to_correct=task_wrong_to_correct,
         note=note,
         reference_label=reference_label,
     )
@@ -523,7 +576,7 @@ def draw_concept_chip(ax, case: CaseCandidate, idx: int, x: float, y: float, wid
     l1_after = abs(float(case.c_after[idx]) - float(case.c_gt[idx]))
     improved = l1_after < l1_before
 
-    ax.text(x, y + 0.023, short_name(case.concept_names[idx]), ha="left", va="center", fontsize=8.2, color="#242424")
+    ax.text(x, y + 0.023, short_name(display_name(case.concept_names[idx])), ha="left", va="center", fontsize=8.2, color="#242424")
     ax.text(x, y - 0.014, concept_direction(case, idx), ha="left", va="center", fontsize=8.0, color="#666666")
     draw_badge(ax, x + width - 0.165, y, gt, "#d8d8d8", size=9)
     ax.text(x + width - 0.165, y - 0.039, "GT", ha="center", va="center", fontsize=6.5, color="#666666")
@@ -572,9 +625,11 @@ def draw_metric_card(ax, x: float, y: float, w: float, h: float, title: str, bef
 
 def experiment_title(name: str) -> str:
     mapping = {
+        "raw_refinement": "Raw concept refinement",
         "flip": "Hard flip recovery",
         "missing": "Missing concept recovery",
         "uncertainty_recovery": "Uncertainty-only recovery",
+        "random_uncertainty_recovery": "Random uncertainty recovery",
     }
     return mapping.get(name, name)
 
@@ -593,7 +648,8 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
     if image is not None:
         ax_img.imshow(image)
     else:
-        ax_img.text(0.5, 0.5, "image not found", ha="center", va="center")
+        placeholder = "non-image vector sample" if case.dataset == "synthetic" else "image not found"
+        ax_img.text(0.5, 0.5, placeholder, ha="center", va="center")
     ax_img.axis("off")
     ax_img.set_title(
         f"{experiment_title(case.experiment)}\n"
@@ -613,7 +669,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
     ax.text(
         0.02,
         0.936,
-        f"Task correction: {label_name(case.class_names, case.pred_before)} → {label_name(case.class_names, case.pred_after)}",
+        f"Task prediction: {label_name(case.class_names, case.pred_before)} → {label_name(case.class_names, case.pred_after)}",
         fontsize=9.2,
         color="#4b4b4b",
         ha="left",
@@ -676,6 +732,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
     metadata = {
         "dataset": case.dataset,
         "experiment": case.experiment,
+        "task_head": "h2",
         "global_index": case.global_index,
         "image_path": str(case.image_path) if case.image_path is not None else None,
         "label": case.label,
@@ -701,6 +758,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
         "concept_l1_after": case.concept_l1_after,
         "task_gt_prob_before": case.task_gt_prob_before,
         "task_gt_prob_after": case.task_gt_prob_after,
+        "task_wrong_to_correct": case.task_wrong_to_correct,
         "note": case.note,
         "reference_label": case.reference_label,
         "shown_concepts": [],
@@ -751,7 +809,7 @@ def plot_case(case: CaseCandidate, out_dir: Path, top_concepts: int):
 def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCandidate]]:
     config_path = DATASET_TO_CONFIG[dataset_name]
     configs = build_configs(config_path, args.device)
-    ckpt = PROJECT_ROOT / "checkpoints" / dataset_name / "last.ckpt"
+    ckpt = PROJECT_ROOT / "checkpoints" / dataset_name / "last.pt"
     model, datamodule, device = build_model_and_datamodule(configs, str(ckpt), args.split)
     loader = get_eval_dataloader(datamodule, args.split)
     dataset = loader.dataset
@@ -774,11 +832,23 @@ def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCan
         logits_clean = predict_y_h2(model, c_raw_refined)
         y_clean = logits_clean.argmax(dim=1)
 
+        if "raw_refinement" in out:
+            raw_wrong_mask = (c_raw >= 0.5) != (c >= 0.5)
+            logits_before = predict_y_h2(model, c_raw)
+            logits_after = predict_y_h2(model, c_raw_refined)
+            append_batch_candidates(
+                out["raw_refinement"], dataset_name, "raw_refinement", seen, dataset, y,
+                logits_before, logits_after, y_clean, class_names, concept_names, c,
+                c_raw, c_raw_refined, None, u_raw, u_raw, raw_wrong_mask, None,
+                "Raw concept predictions corrected by the relation refinement network",
+                "raw c", args.min_l1_improvement,
+            )
+
         if "flip" in out:
             c_flip, mask = hard_flip(c_raw, args.flip_ratio)
             u_flip = build_uncertainty_for_corruption(u_raw, mask, changed_value=0.95, unchanged_mode="keep")
             c_flip_refined, _ = refine_concepts_from_prob(model, c_flip, u_flip)
-            logits_before = predict_y_h1(model, c_flip)
+            logits_before = predict_y_h2(model, c_flip)
             logits_after = predict_y_h2(model, c_flip_refined)
             append_batch_candidates(
                 out["flip"], dataset_name, "flip", seen, dataset, y, logits_before, logits_after, y_clean,
@@ -790,7 +860,7 @@ def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCan
             c_missing, mask = missing(c_raw, args.missing_ratio, args.missing_value)
             u_missing = build_uncertainty_for_corruption(u_raw, mask, changed_value=0.95, unchanged_mode="keep")
             c_missing_refined, _ = refine_concepts_from_prob(model, c_missing, u_missing)
-            logits_before = predict_y_h1(model, c_missing)
+            logits_before = predict_y_h2(model, c_missing)
             logits_after = predict_y_h2(model, c_missing_refined)
             append_batch_candidates(
                 out["missing"], dataset_name, "missing", seen, dataset, y, logits_before, logits_after, y_clean,
@@ -830,6 +900,38 @@ def collect_cases_for_dataset(dataset_name: str, args) -> Dict[str, List[CaseCan
                 selected, selected,
                 "Only uncertainty is changed; concept values are unchanged before refinement",
                 "corrupted c unchanged by uncertainty intervention", args.min_l1_improvement,
+            )
+
+        if "random_uncertainty_recovery" in out:
+            random_corruption_mask = sample_subset(
+                torch.ones_like(c_raw, dtype=torch.bool),
+                args.random_recovery_corruption_ratio,
+            )
+            c_random_recovery_raw = corrupt_for_recovery(c_raw, random_corruption_mask)
+            c_random_baseline_refined, _ = refine_concepts_from_prob(model, c_random_recovery_raw, u_raw)
+            raw_wrong = (c_random_recovery_raw >= 0.5) != (c >= 0.5)
+            raw_correct = ~raw_wrong
+            selected_wrong = sample_subset(raw_wrong, args.random_recovery_ratio)
+            selected_correct = sample_subset(
+                raw_correct,
+                args.random_recovery_ratio * args.random_recovery_correct_ratio_scale,
+            )
+            selected = selected_wrong | selected_correct
+            u_random_intervened = u_raw.clone()
+            u_random_intervened[selected] = float(args.random_recovery_uncertainty_target)
+            u_random_intervened = u_random_intervened.clamp(0.0, 1.0)
+            c_random_intervened_refined, _ = refine_concepts_from_prob(
+                model, c_random_recovery_raw, u_random_intervened
+            )
+            logits_before = predict_y_h2(model, c_random_baseline_refined)
+            logits_after = predict_y_h2(model, c_random_intervened_refined)
+            append_batch_candidates(
+                out["random_uncertainty_recovery"], dataset_name, "random_uncertainty_recovery", seen, dataset, y,
+                logits_before, logits_after, y_clean, class_names, concept_names, c,
+                c_random_baseline_refined, c_random_intervened_refined, c_random_recovery_raw, u_raw, u_random_intervened,
+                selected, selected,
+                "Randomly selected uncertainty values are increased after random concept corruption",
+                "randomly corrupted c unchanged by uncertainty intervention", args.min_l1_improvement,
             )
 
         seen += x.shape[0]
@@ -897,7 +999,7 @@ def append_batch_candidates(
 
 
 def select_representative_cases(cases: List[CaseCandidate], args) -> List[CaseCandidate]:
-    preferred_order = ["skin", "wbc", "cub112", "chexpert"]
+    preferred_order = ["wbc", "cub112", "synthetic", "skin", "chexpert"]
     requested = [x.strip() for x in args.datasets.split(",") if x.strip()]
     preferred = [d for d in preferred_order if d in requested] + [d for d in requested if d not in preferred_order]
 
@@ -905,6 +1007,7 @@ def select_representative_cases(cases: List[CaseCandidate], args) -> List[CaseCa
         f1_gain = case.concept_f1_after - case.concept_f1_before
         prob_gain = case.task_gt_prob_after - case.task_gt_prob_before
         return (
+            1 if case.task_wrong_to_correct else 0,
             1 if has_both_directions(case) else 0,
             1 if f1_gain > 0 else 0,
             1 if prob_gain > 0 else 0,
@@ -918,29 +1021,21 @@ def select_representative_cases(cases: List[CaseCandidate], args) -> List[CaseCa
     ranked = sorted(cases, key=sort_key, reverse=True)
     selected: List[CaseCandidate] = []
 
-    # First pass: one balanced case per preferred dataset, so skin/wbc/cub112 all get a chance.
+    # First pass: one best repaired-concept case per requested dataset.
     for dataset in preferred:
         if len(selected) >= args.max_cases_per_experiment:
             break
-        pool = [c for c in ranked if c.dataset == dataset and c not in selected and has_both_directions(c)]
+        pool = [c for c in ranked if c.dataset == dataset and c not in selected]
         if pool:
             selected.append(pool[0])
 
-    # Second pass: fill with any remaining balanced cases.
+    # Second pass: fill any remaining slots globally. The sort key still strongly
+    # favors task wrong-to-correct and two-direction concept repairs.
     for case in ranked:
         if len(selected) >= args.max_cases_per_experiment:
             break
-        if case not in selected and has_both_directions(case):
+        if case not in selected:
             selected.append(case)
-
-    # Final fallback only when the experiment has no two-direction case at all.
-    # Otherwise, fewer but stricter examples are more convincing than padded weak ones.
-    if not selected:
-        for case in ranked:
-            if len(selected) >= args.max_cases_per_experiment:
-                break
-            if case not in selected:
-                selected.append(case)
 
     return selected
 
@@ -967,6 +1062,7 @@ def save_cases(all_cases: Dict[str, List[CaseCandidate]], args):
                 "concept_f1_after": c.concept_f1_after,
                 "task_gt_prob_before": c.task_gt_prob_before,
                 "task_gt_prob_after": c.task_gt_prob_after,
+                "task_wrong_to_correct": c.task_wrong_to_correct,
                 "label": c.label,
                 "pred_before": c.pred_before,
                 "pred_after": c.pred_after,

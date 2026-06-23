@@ -1,0 +1,32 @@
+extends: configs/default.yaml
+
+exp_name: synthetic
+
+device: 0
+
+model:
+  backbone: vector_mlp
+  vector_hidden_dim: 128
+  A_init_path: ./A_inits/synthetic_Ainit.pt
+  oracle_task_head_init_path: checkpoints/oracle_task_heads/synthetic_task_head.pt
+
+  trainable_A: true
+  train_time_concept_state_aug: true
+
+data:
+  data_dir: ./Datasets/synthetic
+  dataset: synthetic
+  batch_size: 256
+  num_workers: 2
+  input_dim: 32
+  n_concepts: 12
+  n_classes: 4
+
+log:
+  logger: csv
+  log_every_n_steps: 10
+  val_every_n_epoch: 1
+
+opt:
+  lr_f: 1.0e-3
+  lr_g: 1.0e-3

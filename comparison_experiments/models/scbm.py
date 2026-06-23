@@ -59,7 +59,11 @@ class SCBM(BaseComparisonCBM):
         total_epochs = max(1, int(total_epochs))
         self.temp_decay_rate = (math.log(self.final_temp) - math.log(self.init_temp)) / float(total_epochs)
 
-        self.encoder, n_features = get_backbones(cfgs.model.backbone)
+        self.encoder, n_features = get_backbones(
+            cfgs.model.backbone,
+            input_dim=getattr(cfgs.data, "input_dim", None),
+            hidden_dim=getattr(cfgs.model, "vector_hidden_dim", 128),
+        )
         self.mu_concepts = nn.Linear(n_features, self.n_concepts, bias=True)
         tril_dim = self.n_concepts * (self.n_concepts + 1) // 2
         if cov_type == "global":

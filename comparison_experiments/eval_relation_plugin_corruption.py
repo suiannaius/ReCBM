@@ -21,7 +21,7 @@ from configs import get_configs
 from data import get_datamodules
 from metrics import compute_concept_metric, compute_task_metric
 from models.crf import ReCBM
-from comparison_experiments.common import output_root, relation_plugin_output_dir, resolve_device, save_json, set_seed
+from comparison_experiments.common import output_root, relation_plugin_output_dir, resolve_device, save_json, set_seed, run_quiet_subprocess
 from comparison_experiments.models.cbm import StandardCBM
 from comparison_experiments.models.cem import ConceptEmbeddingModel
 from comparison_experiments.models.ecbm import OfficialECBM
@@ -99,8 +99,8 @@ def ordered_table_keys(corruption: str):
         f"c_raw_{mode}_f1",
         f"c_raw_{mode}_refined_f1",
         "c_raw_refined_f1",
-        f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_wrong_to_correct_rate",
-        f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_correct_to_wrong_rate",
+        f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_wrong_to_correct_count_per_sample",
+        f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_correct_to_wrong_count_per_sample",
         f"masked_c_raw_{mode}_acc",
         f"masked_c_raw_{mode}_l1_gt",
         f"masked_c_raw_{mode}_refined_acc",
@@ -236,10 +236,10 @@ def run_ratio_sweep(args, cfgs):
                 "--corruption-ratio", str(ratio),
                 "--save-path", ratio_path,
             ]
-            print("\n" + "=" * 100)
+            # print("\n" + "=" * 100)
             print(f"[sweep] running corruption_ratio={ratio}")
-            print("=" * 100)
-            subprocess.run(cmd, check=True)
+            # print("=" * 100)
+            run_quiet_subprocess(cmd)
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
             with open(table_path, "r", encoding="utf-8") as f:
                 lines = [line.rstrip("\n") for line in f.readlines()]
@@ -611,12 +611,23 @@ def add_masked_metrics(summary, mode, before, after, c_true, mask):
     correct_to_wrong = correct_before & (~after_correct)
     prefix = f"masked_c_raw_{mode}"
     transition = f"{prefix}_to_c_raw_{mode}_refined"
+    wrong_to_correct_count = float(wrong_to_correct.float().sum().item())
+    correct_to_wrong_count = float(correct_to_wrong.float().sum().item())
+    sample_count = float(before.shape[0])
+    summary[f"{transition}_wrong_to_correct_count"] = wrong_to_correct_count
+    summary[f"{transition}_correct_to_wrong_count"] = correct_to_wrong_count
+    summary[f"{transition}_wrong_to_correct_count_per_sample"] = (
+        wrong_to_correct_count / sample_count if sample_count > 0 else 0.0
+    )
+    summary[f"{transition}_correct_to_wrong_count_per_sample"] = (
+        correct_to_wrong_count / sample_count if sample_count > 0 else 0.0
+    )
     summary[f"{transition}_wrong_to_correct_rate"] = (
-        float(wrong_to_correct.float().sum().item() / wrong_before.float().sum().item())
+        float(wrong_to_correct_count / wrong_before.float().sum().item())
         if wrong_before.any() else 0.0
     )
     summary[f"{transition}_correct_to_wrong_rate"] = (
-        float(correct_to_wrong.float().sum().item() / correct_before.float().sum().item())
+        float(correct_to_wrong_count / correct_before.float().sum().item())
         if correct_before.any() else 0.0
     )
     summary[f"{prefix}_acc"] = masked_acc(before, c_true, mask)
@@ -650,9 +661,10 @@ def main():
         f"y_{mode_name(args.corruption)}", f"y_{mode_name(args.corruption)}_refined",
     ]
     buffers = {k: [] for k in keys}
-    for batch_idx, (x, y, c) in enumerate(loader):
+    for batch_idx, batch in enumerate(loader):
         if args.num_batches > 0 and batch_idx >= args.num_batches:
             break
+        x, y, c = batch[:3]
         x, y, c = x.to(device), y.to(device), c.float().to(device)
         with torch.no_grad():
             out = forward_baseline(baseline, args.method, x, c)

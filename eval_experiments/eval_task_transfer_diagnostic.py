@@ -21,6 +21,8 @@ from eval_common import (
     add_state_metrics,
     add_margin_delta_decomposition,
     set_eval_seed,
+    unpack_batch,
+    run_quiet_subprocess,
 )
 from eval_random_flip import corrupt_concepts_random_flip, parse_bool, _ratio_tag, _strip_arg
 
@@ -84,7 +86,7 @@ def run_ratio_sweep(common_args, exp_args):
         for ratio in ratios:
             ratio_path = os.path.join(tmp_dir, f"ratio_{_ratio_tag(ratio)}{base_ext}")
             cmd = [sys.executable, __file__, *child_argv_base, "--flip-ratio", str(ratio), "--save-path", ratio_path]
-            subprocess.run(cmd, check=True)
+            run_quiet_subprocess(cmd)
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
             with open(table_path, "r", encoding="utf-8") as f:
                 lines = [line.rstrip("\n") for line in f]
@@ -121,7 +123,7 @@ def main():
     for batch_idx, batch in enumerate(loader):
         if common_args.num_batches > 0 and batch_idx >= common_args.num_batches:
             break
-        x, y, c = batch
+        x, y, c, _ = unpack_batch(batch)
         x, y, c = x.to(device), y.to(device), c.to(device).float()
         clean = full_clean_forward(model, x)
         c_raw, u_raw = clean["c_raw"], clean["u_raw"]

@@ -70,9 +70,9 @@ def build_optimizer(model, args):
     return torch.optim.SGD(model.parameters(), lr=args.lr, momentum=0.9, weight_decay=args.weight_decay)
 
 
-def official_joint_loss(model, out, y, c, args):
+def official_joint_loss(model, out, y, c, args, concept_mask=None):
     task = F.cross_entropy(out['y_logits'], y)
-    concept = model.concept_loss(out, c)
+    concept = model.concept_loss(out, c, concept_mask=concept_mask)
     numerator = task + args.attr_loss_weight * out['c_prob'].shape[1] * concept
     if args.normalize_loss:
         return numerator / (1.0 + args.attr_loss_weight * out['c_prob'].shape[1])
@@ -82,10 +82,13 @@ def official_joint_loss(model, out, y, c, args):
 def run_epoch(model, loader, device, args, optimizer=None):
     model.train(optimizer is not None)
     total, count = 0.0, 0
-    for x, y, c in tqdm(loader, leave=False, desc='train' if optimizer else 'eval'):
+    for batch in tqdm(loader, leave=False, desc='train' if optimizer else 'eval'):
+        x, y, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, y, c = x.to(device), y.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         out = model(x)
-        loss = official_joint_loss(model, out, y, c, args)
+        loss = official_joint_loss(model, out, y, c, args, concept_mask=concept_mask)
         if optimizer is not None:
             optimizer.zero_grad(); loss.backward(); optimizer.step()
         total += float(loss.detach().cpu()) * x.size(0); count += x.size(0)

@@ -1,0 +1,14 @@
+{
+  "method": "ecbm",
+  "exp_name": "synthetic",
+  "dataset": "synthetic",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_loss",
+  "inference": "official_gradient_inference",
+  "metrics": {
+    "c_acc": 0.999666690826416,
+    "c_f1": 0.9995806813240051,
+    "y_acc": 0.999,
+    "y_f1": 0.9990063191616978
+  }
+}

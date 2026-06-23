@@ -16,7 +16,7 @@ for path in [PROJECT_ROOT, CURRENT_DIR]:
         sys.path.insert(0, path)
 
 from configs import get_configs
-from comparison_experiments.common import output_root, relation_plugin_output_dir, resolve_device, save_json, set_seed
+from comparison_experiments.common import output_root, relation_plugin_output_dir, resolve_device, save_json, set_seed, run_quiet_subprocess
 from comparison_experiments.eval_relation_plugin_corruption import (
     base_uncertainty,
     build_baseline,
@@ -72,10 +72,10 @@ def run_sweep(args, keys):
         for ratio in ratios:
             ratio_path = os.path.join(tmp_dir, f"ratio_{ratio_tag(ratio)}{base_ext}")
             cmd = [sys.executable, __file__, *child_argv, "--intervention-ratio", str(ratio), "--save-path", ratio_path]
-            print("\n" + "=" * 100)
+            # print("\n" + "=" * 100)
             print(f"[sweep] running intervention_ratio={ratio}")
-            print("=" * 100)
-            subprocess.run(cmd, check=True)
+            # print("=" * 100)
+            run_quiet_subprocess(cmd)
             with open(os.path.splitext(ratio_path)[0] + "_table.tsv", "r", encoding="utf-8") as f:
                 lines = [line.rstrip("\n") for line in f]
             rows.append([str(ratio)] + lines[1].split("\t"))
@@ -214,9 +214,10 @@ def main():
         "raw_wrong_mask", "candidate_mask", "selected_mask", "y_raw", "y_raw_refined", "y_intervened",
         "y_intervened_refined", "y_intervened_locked_refined",
     ]}
-    for batch_idx, (x, y, c) in enumerate(loader):
+    for batch_idx, batch in enumerate(loader):
         if args.num_batches > 0 and batch_idx >= args.num_batches:
             break
+        x, y, c = batch[:3]
         x, y, c = x.to(device), y.to(device), c.float().to(device)
         with torch.no_grad():
             out = forward_baseline(baseline, args.method, x, c)

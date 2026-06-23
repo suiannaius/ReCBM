@@ -21,6 +21,7 @@ DEFAULT_EXPERIMENTS = [
     "intervention_uncertainty",
     "recovery_concept",
     "recovery_uncertainty",
+    "random_uncertainty_recovery",
 ]
 
 
@@ -31,10 +32,11 @@ EXPERIMENT_FILE_LABELS = {
     "intervention_uncertainty": "04_intervene_u",
     "recovery_concept": "05_recovery_c",
     "recovery_uncertainty": "06_recovery_u",
+    "random_uncertainty_recovery": "07_random_recovery_u",
 }
 
 
-ALL_EXPERIMENTS_FILE_LABEL = "07_all_experiments"
+ALL_EXPERIMENTS_FILE_LABEL = "08_all_experiments"
 
 
 def _experiment_file_label(experiment: str) -> str:

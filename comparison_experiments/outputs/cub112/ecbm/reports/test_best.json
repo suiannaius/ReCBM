@@ -1,0 +1,13 @@
+{
+  "method": "ecbm",
+  "exp_name": "cub112",
+  "dataset": "cub_112",
+  "checkpoint": "best.pt",
+  "selection_metric": "val_loss",
+  "metrics": {
+    "c_acc": 0.9604979157447815,
+    "c_f1": 0.9261375069618225,
+    "y_acc": 0.7067656196064894,
+    "y_f1": 0.7096470262364504
+  }
+}

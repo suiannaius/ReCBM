@@ -55,10 +55,13 @@ def build_optimizer(params, args, lr):
 def run_concept_epoch(model, loader, device, optimizer=None):
     model.train(optimizer is not None)
     total, count = 0.0, 0
-    for x, _, c in tqdm(loader, leave=False, desc='concept-train' if optimizer else 'concept-eval'):
+    for batch in tqdm(loader, leave=False, desc='concept-train' if optimizer else 'concept-eval'):
+        x, _, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, c = x.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         out = model(x)
-        loss = model.concept_loss(out, c)
+        loss = model.concept_loss(out, c, concept_mask=concept_mask)
         if optimizer is not None:
             optimizer.zero_grad(); loss.backward(); optimizer.step()
         total += float(loss.detach().cpu()) * x.size(0); count += x.size(0)
@@ -68,7 +71,8 @@ def run_concept_epoch(model, loader, device, optimizer=None):
 def run_class_epoch(model, loader, device, optimizer=None):
     model.train(optimizer is not None)
     total, count = 0.0, 0
-    for _, y, c in tqdm(loader, leave=False, desc='class-train' if optimizer else 'class-eval'):
+    for batch in tqdm(loader, leave=False, desc='class-train' if optimizer else 'class-eval'):
+        _, y, c = batch[:3]
         y, c = y.to(device), c.float().to(device)
         y_logits = model.task_head(c)
         loss = F.cross_entropy(y_logits, y)

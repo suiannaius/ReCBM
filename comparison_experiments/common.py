@@ -2,6 +2,7 @@ import json
 import os
 import random
 import sys
+import subprocess
 from typing import Dict, List
 
 import numpy as np
@@ -71,6 +72,20 @@ def save_json(obj: Dict, path: str):
 
 
 
+def run_quiet_subprocess(cmd: List[str]):
+    result = subprocess.run(
+        cmd,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        raise subprocess.CalledProcessError(result.returncode, cmd)
+
+
 def output_root(exp_name: str, method: str) -> str:
     return os.path.join("comparison_experiments", "outputs", exp_name, method)
 
@@ -103,7 +118,8 @@ def concept_imbalance_weights(loader, device, zero_positive_weight=1.0):
     learnable positive signal, so we keep them neutral instead.
     """
     positives, total = None, 0
-    for _, _, c in loader:
+    for batch in loader:
+        _, _, c = batch[:3]
         c = c.float().to(device)
         positives = c.sum(0) if positives is None else positives + c.sum(0)
         total += c.shape[0]
@@ -125,7 +141,8 @@ def evaluate_model(model, loader, device):
     all_c_true: List[torch.Tensor] = []
     all_y_true: List[torch.Tensor] = []
 
-    for x, y, c in loader:
+    for batch in loader:
+        x, y, c = batch[:3]
         x = x.to(device)
         out = model(x)
         all_c_prob.append(out["c_prob"].detach().cpu())

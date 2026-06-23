@@ -15,23 +15,24 @@ TSV_ROOTS = [
     ROOT / "comparison_experiments" / "eval_results",
     ROOT / "comparison_experiments" / "outputs",
 ]
-PLOT_DATASETS = ("skin", "wbc", "chexpert", "cub112")
+PLOT_DATASETS = ("skin", "wbc", "chexpert", "cub112", "synthetic")
 
 COLUMNS = {
     1: "ratio",
     2: "y_raw_h1_acc",
     3: "y_raw_corrupted_h1_acc",
     4: "y_raw_corrupted_refined_h1_acc",
-    5: "y_raw_corrupted_refined_h2_acc",
-    6: "y_raw_refined_h2_acc",
-    7: "c_raw_acc",
-    8: "c_raw_corrupted_acc",
-    9: "c_raw_corrupted_refined_acc",
-    10: "c_raw_refined_acc",
-    11: "c_raw_f1",
-    12: "c_raw_corrupted_f1",
-    13: "c_raw_corrupted_refined_f1",
-    14: "c_raw_refined_f1",
+    5: "y_raw_corrupted_h2_acc",
+    6: "y_raw_corrupted_refined_h2_acc",
+    7: "y_raw_refined_h2_acc",
+    8: "c_raw_acc",
+    9: "c_raw_corrupted_acc",
+    10: "c_raw_corrupted_refined_acc",
+    11: "c_raw_refined_acc",
+    12: "c_raw_f1",
+    13: "c_raw_corrupted_f1",
+    14: "c_raw_corrupted_refined_f1",
+    15: "c_raw_refined_f1",
 }
 
 COMPARISON_COLUMNS = {
@@ -217,14 +218,88 @@ def parse_comparison_missing_sheet(path):
     return pd.DataFrame(records)
 
 
+def _is_comparison_series(df):
+    return df.get("model", pd.Series([np.nan] * len(df), index=df.index)).notna()
+
+
+def _format_sources(df, mask, limit=6):
+    if "source_path" not in df.columns:
+        return "<unknown source>"
+    sources = df.loc[mask, "source_path"].dropna().astype(str).drop_duplicates().head(limit).tolist()
+    return ", ".join(sources) if sources else "<unknown source>"
+
+
+def require_columns_for_rows(df, mask, columns, context):
+    if not bool(mask.any()):
+        return
+    missing = []
+    affected = mask.copy()
+    affected[:] = False
+    for col in columns:
+        if col not in df.columns:
+            missing.append(col)
+            affected |= mask
+        else:
+            col_missing = mask & df[col].isna()
+            if bool(col_missing.any()):
+                missing.append(f"{col} (missing for some selected rows)")
+                affected |= col_missing
+    if missing:
+        raise KeyError(
+            f"Missing required h2 columns for {context}: {missing}. "
+            f"Re-run the corresponding eval sweep with the new h2 TSV columns. "
+            f"Affected sources: {_format_sources(df, affected)}"
+        )
+
+
 def add_derived_metrics(df):
     df = df.copy()
-    df["task_gain_refinement_h1"] = df["y_raw_corrupted_refined_h1_acc"] - df["y_raw_corrupted_h1_acc"]
-    df["task_gain_full_pipeline"] = df["y_raw_corrupted_refined_h2_acc"] - df["y_raw_corrupted_h1_acc"]
+    is_comparison = _is_comparison_series(df)
+    corruption_mask = df["corruption_type"].isin(["flip", "missing"]) if "corruption_type" in df.columns else pd.Series(False, index=df.index)
+    native_corruption = corruption_mask & (~is_comparison)
+    comparison_corruption = corruption_mask & is_comparison
+
+    for col in [
+        "y_raw_corrupted_h1_acc",
+        "y_raw_corrupted_refined_h1_acc",
+        "y_raw_corrupted_h2_acc",
+        "y_raw_corrupted_refined_h2_acc",
+        "y_raw_refined_h2_acc",
+        "c_raw_corrupted_f1",
+        "c_raw_corrupted_refined_f1",
+        "c_raw_refined_f1",
+    ]:
+        if col not in df.columns:
+            df[col] = np.nan
+
+    require_columns_for_rows(
+        df,
+        native_corruption,
+        ["y_raw_corrupted_h2_acc", "y_raw_corrupted_refined_h2_acc", "y_raw_refined_h2_acc"],
+        "ReCBM flip/missing plotting",
+    )
+    require_columns_for_rows(
+        df,
+        comparison_corruption,
+        ["y_raw_corrupted_h1_acc", "y_raw_corrupted_refined_h1_acc"],
+        "comparison flip/missing plotting",
+    )
+
+    df["y_raw_corrupted_before_acc"] = np.nan
+    df["y_raw_corrupted_after_acc"] = np.nan
+    df["y_raw_clean_task_baseline_acc"] = np.nan
+    df.loc[native_corruption, "y_raw_corrupted_before_acc"] = df.loc[native_corruption, "y_raw_corrupted_h2_acc"]
+    df.loc[native_corruption, "y_raw_corrupted_after_acc"] = df.loc[native_corruption, "y_raw_corrupted_refined_h2_acc"]
+    df.loc[native_corruption, "y_raw_clean_task_baseline_acc"] = df.loc[native_corruption, "y_raw_refined_h2_acc"]
+    df.loc[comparison_corruption, "y_raw_corrupted_before_acc"] = df.loc[comparison_corruption, "y_raw_corrupted_h1_acc"]
+    df.loc[comparison_corruption, "y_raw_corrupted_after_acc"] = df.loc[comparison_corruption, "y_raw_corrupted_refined_h1_acc"]
+    df.loc[comparison_corruption, "y_raw_clean_task_baseline_acc"] = df.loc[comparison_corruption, "y_raw_h1_acc"] if "y_raw_h1_acc" in df.columns else np.nan
+
+    df["task_gain_full_pipeline"] = df["y_raw_corrupted_after_acc"] - df["y_raw_corrupted_before_acc"]
     df["concept_f1_gain"] = df["c_raw_corrupted_refined_f1"] - df["c_raw_corrupted_f1"]
     df["relative_task_recovery_full"] = (
-        df["y_raw_corrupted_refined_h2_acc"] - df["y_raw_corrupted_h1_acc"]
-    ) / (df["y_raw_refined_h2_acc"] - df["y_raw_corrupted_h1_acc"]).replace(0, np.nan)
+        df["y_raw_corrupted_after_acc"] - df["y_raw_corrupted_before_acc"]
+    ) / (df["y_raw_clean_task_baseline_acc"] - df["y_raw_corrupted_before_acc"]).replace(0, np.nan)
     df["relative_concept_recovery"] = (
         df["c_raw_corrupted_refined_f1"] - df["c_raw_corrupted_f1"]
     ) / (df["c_raw_refined_f1"] - df["c_raw_corrupted_f1"]).replace(0, np.nan)
@@ -236,6 +311,8 @@ def normalize_dataset_name(value):
     aliases = {
         "skincon": "skin",
         "wbcatt": "wbc",
+        "chest": "chexpert",
+        "cub": "cub112",
         "cub_112": "cub112",
     }
     return aliases.get(value, value)
@@ -265,6 +342,7 @@ def parse_tsv_metadata(path):
             "intervention_uncertainty": "intervention_uncertainty",
             "recovery_concept": "recovery_concept",
             "recovery_uncertainty": "recovery_uncertainty",
+            "random_uncertainty_recovery": "random_uncertainty_recovery",
         }
         corruption_type = mapping.get(experiment_name)
         if corruption_type is None:
@@ -286,7 +364,9 @@ def parse_tsv_metadata(path):
     dataset = infer_dataset_from_result_group(result_group)
     is_comparison = "comparison_experiments" in parts
     name = path.name
-    if "intervention_recovery_concept" in name:
+    if "random_uncertainty_recovery" in name:
+        corruption_type = "random_uncertainty_recovery"
+    elif "intervention_recovery_concept" in name:
         corruption_type = "recovery_concept"
     elif "intervention_recovery_uncertainty" in name:
         corruption_type = "recovery_uncertainty"
@@ -364,6 +444,7 @@ def standardize_tsv_columns(df):
     rename_map = {
         "y_raw_missing_h1_acc": "y_raw_corrupted_h1_acc",
         "y_raw_missing_refined_h1_acc": "y_raw_corrupted_refined_h1_acc",
+        "y_raw_missing_h2_acc": "y_raw_corrupted_h2_acc",
         "y_raw_missing_refined_h2_acc": "y_raw_corrupted_refined_h2_acc",
         "c_raw_missing_acc": "c_raw_corrupted_acc",
         "c_raw_missing_refined_acc": "c_raw_corrupted_refined_acc",
@@ -371,15 +452,8 @@ def standardize_tsv_columns(df):
         "c_raw_missing_refined_f1": "c_raw_corrupted_refined_f1",
     }
     df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
-    compatibility_aliases = {
-        "y_raw_corrupted_refined_h1_acc": "y_raw_corrupted_refined_h2_acc",
-        "y_raw_refined_h1_acc": "y_raw_refined_h2_acc",
-        "y_raw_intervene_on_c_refined_h1_acc": "y_raw_intervene_on_c_refined_h2_acc",
-        "y_raw_intervene_on_u_refined_h1_acc": "y_raw_intervene_on_u_refined_h2_acc",
-    }
-    for source, target in compatibility_aliases.items():
-        if source in df.columns and target not in df.columns:
-            df[target] = df[source]
+    # Do not synthesize h2 task columns from h1. ReCBM/native results must
+    # contain real h2 columns; comparison rows keep their single-head h1 fields.
     for col in df.columns:
         converted = pd.to_numeric(df[col], errors="coerce")
         if not converted.isna().all():
@@ -451,6 +525,39 @@ MAIN_LINE_WIDTH = 1.15
 MARKER_SIZE = 3.0
 CLEAN_LINE_WIDTH = 0.85
 
+# METHOD_ORDER = ["recbm", "cbm", "jointcbm", "indcbm", "cem", "probcbm", "ecbm", "scbm"]
+METHOD_ORDER = ["recbm", "jointcbm", "indcbm", "cem", "probcbm", "ecbm", "scbm"]
+METHOD_LABEL = {
+    "recbm": "ReCBM",
+    "cbm": "CBM",
+    "jointcbm": "jointCBM",
+    "indcbm": "indCBM",
+    "cem": "CEM",
+    "probcbm": "ProbCBM",
+    "ecbm": "ECBM",
+    "scbm": "SCBM",
+}
+METHOD_COLOR = {
+    "recbm": "#D55E00",
+    "cbm": "#4D4D4D",
+    "jointcbm": "#0072B2",
+    "indcbm": "#56B4E9",
+    "cem": "#009E73",
+    "probcbm": "#CC79A7",
+    "ecbm": "#E69F00",
+    "scbm": "#6A3D9A",
+}
+METHOD_MARKER = {
+    "recbm": "o",
+    "cbm": "s",
+    "jointcbm": "^",
+    "indcbm": "v",
+    "cem": "D",
+    "probcbm": "P",
+    "ecbm": "X",
+    "scbm": "*",
+}
+
 
 def despine(ax):
     ax.spines["top"].set_visible(False)
@@ -510,6 +617,7 @@ EXPERIMENT_PREFIX = {
     "intervention_uncertainty": "D.",
     "recovery_concept": "E.",
     "recovery_uncertainty": "F.",
+    "random_uncertainty_recovery": "G.",
 }
 
 EXPERIMENT_LABEL = {
@@ -519,6 +627,7 @@ EXPERIMENT_LABEL = {
     "intervention_uncertainty": "Uncertainty intervention",
     "recovery_concept": "Concept recovery",
     "recovery_uncertainty": "Uncertainty recovery",
+    "random_uncertainty_recovery": "Random uncertainty recovery",
 }
 
 
@@ -644,6 +753,21 @@ def choose_first_existing(df, *columns):
     raise KeyError(f"None of these columns exist: {columns}")
 
 
+def require_column(df, column, context):
+    sources = _format_sources(df, pd.Series(True, index=df.index)) if len(df) else "<empty>"
+    if column not in df.columns:
+        raise KeyError(
+            f"Missing required column {column!r} for {context}. "
+            f"Re-run the corresponding eval sweep with h2 columns. Sources: {sources}"
+        )
+    if df[column].dropna().empty:
+        raise KeyError(
+            f"Required column {column!r} is empty for {context}. "
+            f"Re-run the corresponding eval sweep with h2 columns. Sources: {sources}"
+        )
+    return column
+
+
 def plot_required_two_panel(df, filename_prefix=""):
     df = df.sort_values("ratio").reset_index(drop=True)
     x = df["ratio"].values
@@ -656,42 +780,49 @@ def plot_required_two_panel(df, filename_prefix=""):
         "intervention_uncertainty": "Intervention ratio",
         "recovery_concept": "Recovery ratio",
         "recovery_uncertainty": "Recovery ratio",
+        "random_uncertainty_recovery": "Uncertainty intervention ratio",
     }[corruption_type]
 
     fig, axes = plt.subplots(1, 2, figsize=(5.6, 2.45), constrained_layout=False)
     fig.suptitle(make_title(df), x=0.51, y=1.02, fontsize=10, fontweight="bold")
 
-    concept_mode = "c" if corruption_type in {"intervention_concept", "recovery_concept"} else "u"
-    if concept_mode == "c":
-        y_intervened_col = "y_raw_intervene_on_c_refined_h1_acc" if is_comparison else choose_first_existing(
-            df, "y_raw_intervene_on_c_refined_h2_acc", "y_raw_intervene_on_c_refined_h1_acc"
-        )
-        c_intervened_col = "c_raw_intervene_on_c_refined_f1"
-    else:
-        y_intervened_col = "y_raw_intervene_on_u_refined_h1_acc" if is_comparison else choose_first_existing(
-            df, "y_raw_intervene_on_u_refined_h2_acc", "y_raw_intervene_on_u_refined_h1_acc"
-        )
-        c_intervened_col = "c_raw_intervene_on_u_refined_f1"
-
     ax = axes[0]
     if corruption_type in {"flip", "missing"}:
-        refined_col = "y_raw_corrupted_refined_h1_acc" if is_comparison else choose_first_existing(
-            df, "y_raw_corrupted_refined_h2_acc", "y_raw_corrupted_refined_h1_acc"
+        corrupted_col = "y_raw_corrupted_h1_acc" if is_comparison else require_column(
+            df, "y_raw_corrupted_h2_acc", "ReCBM flip/missing plotting"
+        )
+        refined_col = "y_raw_corrupted_refined_h1_acc" if is_comparison else require_column(
+            df, "y_raw_corrupted_refined_h2_acc", "ReCBM flip/missing plotting"
+        )
+        corrupted_label = "Corrupted" if is_comparison else (
+            "Corrupted h2" if corrupted_col.endswith("h2_acc") else "Corrupted h1"
         )
         refined_label = "Corrupted refined" if is_comparison else (
-            "Corrupted refined $h_2$" if refined_col.endswith("h2_acc") else "Corrupted refined $h_1$"
+            "Corrupted refined h2" if refined_col.endswith("h2_acc") else "Corrupted refined h1"
         )
-        ax.fill_between(x, df["y_raw_corrupted_h1_acc"].values, df[refined_col].values, color=COL_FILL, alpha=0.14, linewidth=0)
-        plot_dashed_series(ax, df, "y_raw_corrupted_h1_acc", label="Corrupted $h_1$", color=COL_CORRUPTED, marker="o")
+        ax.fill_between(x, df[corrupted_col].values, df[refined_col].values, color=COL_FILL, alpha=0.14, linewidth=0)
+        plot_dashed_series(ax, df, corrupted_col, label=corrupted_label, color=COL_CORRUPTED, marker="o")
         plot_series(ax, df, refined_col, label=refined_label, color=COL_REF_H1, marker="s")
-        task_series = [df["y_raw_corrupted_h1_acc"], df[refined_col]]
+        task_series = [df[corrupted_col], df[refined_col]]
     else:
+        if corruption_type in {"intervention_concept", "recovery_concept"}:
+            y_intervened_col = "y_raw_intervene_on_c_refined_h1_acc" if is_comparison else require_column(
+                df, "y_raw_intervene_on_c_refined_h2_acc", "ReCBM concept intervention/recovery plotting"
+            )
+        elif corruption_type == "random_uncertainty_recovery":
+            y_intervened_col = "y_raw_random_u_refined_h1_acc" if is_comparison else require_column(
+                df, "y_raw_random_u_refined_h2_acc", "ReCBM random uncertainty recovery plotting"
+            )
+        else:
+            y_intervened_col = "y_raw_intervene_on_u_refined_h1_acc" if is_comparison else require_column(
+                df, "y_raw_intervene_on_u_refined_h2_acc", "ReCBM uncertainty intervention/recovery plotting"
+            )
         if is_comparison:
             baseline_col = "y_raw_refined_h1_acc"
             baseline_label = "Initial refined"
         else:
-            baseline_col = "y_raw_h1_acc"
-            baseline_label = "Initial $h_1$"
+            baseline_col = require_column(df, "y_raw_refined_h2_acc", "ReCBM intervention/recovery plotting")
+            baseline_label = "Initial h2 refined"
         refined_label = "Intervened refined" if is_comparison else (
             "Intervened refined $h_2$" if y_intervened_col.endswith("h2_acc") else "Intervened refined $h_1$"
         )
@@ -714,6 +845,12 @@ def plot_required_two_panel(df, filename_prefix=""):
         plot_series(ax, df, "c_raw_corrupted_refined_f1", label="Corrupted refined concepts", color=COL_CONCEPT, marker="D")
         concept_series = [df["c_raw_corrupted_f1"], df["c_raw_corrupted_refined_f1"]]
     else:
+        if corruption_type in {"intervention_concept", "recovery_concept"}:
+            c_intervened_col = "c_raw_intervene_on_c_refined_f1"
+        elif corruption_type == "random_uncertainty_recovery":
+            c_intervened_col = "c_raw_random_u_refined_f1"
+        else:
+            c_intervened_col = "c_raw_intervene_on_u_refined_f1"
         if is_comparison:
             baseline_col = "c_raw_refined_f1"
             baseline_label = "Initial refined concepts"
@@ -763,17 +900,20 @@ def plot_task_overview(results):
             subset = subset[subset["missing_value"].eq(missing_value)]
         subset = subset.sort_values("ratio")
         x = subset["ratio"].values
-        ax.plot(x, subset["y_raw_corrupted_h1_acc"], marker="o", markersize=MARKER_SIZE - 0.2,
+        corrupted_col = require_column(subset, "y_raw_corrupted_before_acc", "task overview")
+        refined_col = require_column(subset, "y_raw_corrupted_after_acc", "task overview")
+        clean_col = require_column(subset, "y_raw_clean_task_baseline_acc", "task overview")
+        ax.plot(x, subset[corrupted_col], marker="o", markersize=MARKER_SIZE - 0.2,
                 linewidth=LINE_WIDTH, color=COL_CORRUPTED, alpha=0.88, label="Corrupted")
-        ax.plot(x, subset["y_raw_corrupted_refined_h2_acc"], marker="^", markersize=MARKER_SIZE - 0.1,
+        ax.plot(x, subset[refined_col], marker="^", markersize=MARKER_SIZE - 0.1,
                 linewidth=MAIN_LINE_WIDTH, color=COL_REF_H2, alpha=0.9, label="Ours refined")
-        ax.axhline(first_valid(subset["y_raw_refined_h2_acc"]), linestyle="--", linewidth=CLEAN_LINE_WIDTH,
+        ax.axhline(first_valid(subset[clean_col]), linestyle="--", linewidth=CLEAN_LINE_WIDTH,
                    color=COL_CLEAN, label="Clean")
-        ax.fill_between(x, subset["y_raw_corrupted_h1_acc"].values, subset["y_raw_corrupted_refined_h2_acc"].values,
+        ax.fill_between(x, subset[corrupted_col].values, subset[refined_col].values,
                         color=COL_FILL, alpha=0.13, linewidth=0)
         title = f"{dataset.upper()} flip" if corruption_type == "flip" else f"{dataset.upper()} miss={ratio_label(missing_value)}"
         ax.set_title(title, pad=2)
-        ax.set_ylim(y_min_for(subset["y_raw_corrupted_h1_acc"], subset["y_raw_corrupted_refined_h2_acc"]), 1.03)
+        ax.set_ylim(y_min_for(subset[corrupted_col], subset[refined_col]), 1.03)
         set_common_axis_style(ax)
 
     for ax in flat_axes[len(rows):]:
@@ -800,7 +940,7 @@ def plot_task_overview(results):
 def print_summary(results):
     summary = results[[
         "dataset", "corruption_type", "missing_value", "ratio",
-        "y_raw_corrupted_h1_acc", "y_raw_corrupted_refined_h2_acc", "task_gain_full_pipeline",
+        "y_raw_corrupted_before_acc", "y_raw_corrupted_after_acc", "task_gain_full_pipeline",
         "c_raw_corrupted_f1", "c_raw_corrupted_refined_f1", "concept_f1_gain",
     ]].copy()
     summary["missing_value"] = summary["missing_value"].fillna("")
@@ -811,7 +951,7 @@ def print_summary(results):
 def print_comparison_summary(results):
     summary = results[[
         "dataset", "model", "corruption_type", "missing_value", "ratio",
-        "y_raw_corrupted_h1_acc", "y_raw_corrupted_refined_h2_acc", "task_gain_full_pipeline",
+        "y_raw_corrupted_before_acc", "y_raw_corrupted_after_acc", "task_gain_full_pipeline",
         "c_raw_corrupted_f1", "c_raw_corrupted_refined_f1", "concept_f1_gain",
     ]].copy()
     summary["missing_value"] = summary["missing_value"].fillna("")
@@ -826,7 +966,7 @@ def print_comparison_summary(results):
 def print_tsv_summary(results):
     summary_cols = [
         "source_path", "dataset", "exp_name", "model", "corruption_type", "missing_value", "ratio",
-        "y_raw_corrupted_h1_acc", "y_raw_corrupted_refined_h2_acc", "task_gain_full_pipeline",
+        "y_raw_corrupted_before_acc", "y_raw_corrupted_after_acc", "task_gain_full_pipeline",
         "c_raw_corrupted_f1", "c_raw_corrupted_refined_f1", "concept_f1_gain",
     ]
     available_cols = [col for col in summary_cols if col in results.columns]
@@ -844,84 +984,510 @@ def print_tsv_summary(results):
 
 
 
-def plot_comparison_classification(path=ROOT / "experimental-results-colorized.xlsx"):
+def normalize_classification_model(value):
+    if not isinstance(value, str):
+        return None, None
+    text = re.sub(r"\s+", " ", value.strip())
+    text = text.replace("SCBM+ r", "SCBM + r")
+    relation = bool(re.search(r"\+\s*r$", text, flags=re.IGNORECASE))
+    base = re.sub(r"\s*\+\s*r$", "", text, flags=re.IGNORECASE).strip()
+    aliases = {
+        "iCBM": "indCBM",
+        "ICBM": "indCBM",
+        "jCBM": "jointCBM",
+        "JCBM": "jointCBM",
+    }
+    return aliases.get(base, base), relation
+
+
+def get_workbook_sheet_flexible(wb, preferred_names):
+    normalized_to_name = {
+        re.sub(r"[^a-z0-9]+", "", name.lower()): name
+        for name in wb.sheetnames
+    }
+    for preferred_name in preferred_names:
+        if preferred_name in wb.sheetnames:
+            return wb[preferred_name]
+        normalized = re.sub(r"[^a-z0-9]+", "", preferred_name.lower())
+        if normalized in normalized_to_name:
+            return wb[normalized_to_name[normalized]]
+    raise KeyError(
+        "Worksheet not found. Tried "
+        f"{', '.join(preferred_names)}. Available sheets: {', '.join(wb.sheetnames)}"
+    )
+
+
+def read_comparison_classification_rows(path=ROOT / "experimental-results-colorized.xlsx"):
     wb = load_workbook(path, data_only=True, read_only=True)
-    ws = wb["comp-Classification"]
-    comparison_rows = []
+    ws = get_workbook_sheet_flexible(wb, ["comp-Classification", "Classification"])
+    rows = []
     dataset = None
     for row in ws.iter_rows(min_row=3, values_only=True):
-        if row[1] is not None:
-            dataset = str(row[1]).lower()
-        model = row[2]
-        if dataset in PLOT_DATASETS and isinstance(model, str) and model in {
-            "CBM", "CBM + r", "CEM", "CEM + r", "ProbCBM", "ProbCBM + r",
-            "SCBM", "SCBM + r", "ECBM", "ECBM + r"
-        }:
-            comparison_rows.append({"dataset": dataset, "model": model, "c_f1": row[4], "y_acc": row[5]})
-    comp_df = pd.DataFrame(comparison_rows)
+        if row[0] is not None:
+            dataset = normalize_dataset_name(row[0])
+        model, relation = normalize_classification_model(row[1])
+        if dataset not in PLOT_DATASETS or model is None:
+            continue
+        values = {
+            "c_acc": pd.to_numeric(row[2], errors="coerce"),
+            "c_f1": pd.to_numeric(row[3], errors="coerce"),
+            "y_acc": pd.to_numeric(row[4], errors="coerce"),
+            "y_f1": pd.to_numeric(row[5], errors="coerce"),
+        }
+        if all(pd.isna(v) for v in values.values()):
+            continue
+        rows.append({
+            "dataset": dataset,
+            "model": model,
+            "variant": "+ relation" if relation else "base",
+            **values,
+        })
+    return pd.DataFrame(rows)
 
-    cls = wb["Classification"]
-    recbm_rows = []
-    current_dataset = None
-    current_variant = None
-    for row in cls.iter_rows(values_only=True):
-        model_cell = row[0]
-        dataset_cell = row[1]
-        if isinstance(model_cell, str) and model_cell.startswith("v3"):
-            current_variant = "v3"
-        elif isinstance(model_cell, str) and model_cell.startswith("Model"):
-            current_variant = None
-        if dataset_cell in PLOT_DATASETS:
-            current_dataset = dataset_cell
-        if current_variant == "v3" and current_dataset in PLOT_DATASETS and dataset_cell in PLOT_DATASETS:
-            recbm_rows.extend([
-                {"dataset": current_dataset, "model": "ReCBM $h_1$", "c_f1": row[15], "y_acc": row[18]},
-                {"dataset": current_dataset, "model": "ReCBM $h_2$", "c_f1": row[17], "y_acc": row[20]},
-            ])
-    recbm_df = pd.DataFrame(recbm_rows)
-    if recbm_df.empty:
-        return []
 
-    datasets = [dataset for dataset in PLOT_DATASETS if dataset in set(comp_df["dataset"]) and dataset in set(recbm_df["dataset"])]
+def plot_classification_metric_group(comp_df, metric_prefix, title, stem):
+    datasets = [dataset for dataset in PLOT_DATASETS if dataset in set(comp_df["dataset"])]
     if not datasets:
         return []
+    model_order = ["CBM", "indCBM", "jointCBM", "CEM", "ProbCBM", "ECBM", "SCBM"]
+    present_models = [model for model in model_order if model in set(comp_df["model"])]
+    if not present_models:
+        return []
 
-    fig, axes = plt.subplots(len(datasets), 2, figsize=(6.8, 2.25 * len(datasets)), constrained_layout=False)
+    fig, axes = plt.subplots(len(datasets), 2, figsize=(7.6, 2.15 * len(datasets)), constrained_layout=False)
     axes = np.atleast_2d(axes)
-    base_models = ["CBM", "CEM", "ProbCBM", "SCBM", "ECBM", "ReCBM"]
-    x = np.arange(len(base_models))
-    width = 0.32
+    width = 0.34
+    x = np.arange(len(present_models))
     for row_idx, dataset in enumerate(datasets):
-        subset = comp_df[comp_df["dataset"].eq(dataset)].set_index("model")
-        recbm = recbm_df[recbm_df["dataset"].eq(dataset)].set_index("model")
-        for col_idx, (metric, ylabel, title) in enumerate([
-            ("c_f1", "Concept F1", "Concept quality"),
-            ("y_acc", "Task accuracy", "Task performance"),
-        ]):
+        subset = comp_df[comp_df["dataset"].eq(dataset)].set_index(["model", "variant"])
+        for col_idx, (metric_suffix, ylabel) in enumerate([("acc", "Accuracy"), ("f1", "F1")]):
+            metric = f"{metric_prefix}_{metric_suffix}"
             ax = axes[row_idx, col_idx]
-            raw = [subset.loc[m, metric] for m in base_models[:-1]] + [recbm.loc["ReCBM $h_1$", metric]]
-            rel = [subset.loc[f"{m} + r", metric] for m in base_models[:-1]] + [recbm.loc["ReCBM $h_2$", metric]]
-            ax.bar(x - width / 2, raw, width=width, color=COL_BASE_BAR, label="Base / $h_1$")
-            ax.bar(x + width / 2, rel, width=width, color=COL_RELATION_BAR, label="+ relation / $h_2$")
+            base_values = [
+                subset.loc[(model, "base"), metric] if (model, "base") in subset.index else np.nan
+                for model in present_models
+            ]
+            relation_values = [
+                subset.loc[(model, "+ relation"), metric] if (model, "+ relation") in subset.index else np.nan
+                for model in present_models
+            ]
+            ax.bar(x - width / 2, base_values, width=width, color=COL_BASE_BAR, label="Base")
+            ax.bar(x + width / 2, relation_values, width=width, color=COL_RELATION_BAR, label="+ plugin")
             ax.set_xticks(x)
-            ax.set_xticklabels(base_models)
-            ax.set_ylabel(ylabel)
-            ax.set_title(f"{dataset.upper()} · {title}", pad=3)
+            ax.set_xticklabels(present_models, rotation=18, ha="right")
             ax.set_ylim(0.0, 1.03)
+            ax.set_ylabel(ylabel)
+            ax.set_title(f"{dataset.upper()} · {ylabel}", pad=3)
             set_common_axis_style(ax)
     axes[0, 0].legend(frameon=False, loc="lower left", bbox_to_anchor=(0.0, 1.18), ncol=2)
-    fig.suptitle("Effect of relation refinement", y=1.01, fontsize=10, fontweight="bold")
-    fig.subplots_adjust(left=0.10, right=0.99, bottom=0.10, top=0.83, wspace=0.32, hspace=0.48)
+    fig.suptitle(title, y=1.01, fontsize=10, fontweight="bold")
+    fig.subplots_adjust(left=0.09, right=0.99, bottom=0.10, top=0.83, wspace=0.28, hspace=0.60)
+
     pdf_dir = FIGURE_ROOT / "pdf"
     png_dir = FIGURE_ROOT / "png"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     png_dir.mkdir(parents=True, exist_ok=True)
-    pdf_path = pdf_dir / "G. comparison_classification_relation_plugin.pdf"
-    png_path = png_dir / "G. comparison_classification_relation_plugin.png"
+    pdf_path = pdf_dir / f"G. {stem}.pdf"
+    png_path = png_dir / f"G. {stem}.png"
     fig.savefig(pdf_path, bbox_inches="tight")
     fig.savefig(png_path, dpi=600, bbox_inches="tight")
     plt.close(fig)
-    return pdf_path, png_path
+    return [pdf_path, png_path]
+
+
+def plot_comparison_classification(path=ROOT / "experimental-results-colorized.xlsx"):
+    if not Path(path).exists():
+        print(f"[SKIP] comparison classification source not found: {Path(path).relative_to(ROOT) if Path(path).is_absolute() else path}")
+        return []
+    comp_df = read_comparison_classification_rows(path)
+    if comp_df.empty:
+        return []
+    saved_paths = []
+    saved_paths.extend(plot_classification_metric_group(
+        comp_df,
+        "c",
+        "Comparison concept prediction with relation plugin",
+        "comparison_classification_concept_plugin",
+    ))
+    saved_paths.extend(plot_classification_metric_group(
+        comp_df,
+        "y",
+        "Comparison task prediction with relation plugin",
+        "comparison_classification_task_plugin",
+    ))
+    return saved_paths
+
+
+def canonical_method_name(model_value, source_path=""):
+    if model_value is None or pd.isna(model_value):
+        return "recbm" if str(source_path).startswith("eval_results/") else None
+    value = str(model_value).strip().lower()
+    aliases = {
+        "jcbm": "jointcbm",
+        "jointcbm": "jointcbm",
+        "joint_cbm": "jointcbm",
+        "ind_cbm": "indcbm",
+        "icbm": "indcbm",
+        "recbm": "recbm",
+        "cbm": "cbm",
+        "indcbm": "indcbm",
+        "cem": "cem",
+        "probcbm": "probcbm",
+        "ecbm": "ecbm",
+        "scbm": "scbm",
+    }
+    return aliases.get(value, value)
+
+
+def method_metric_columns(corruption_type, metric_kind, method_key):
+    is_recbm = method_key == "recbm"
+    if corruption_type in {"intervention_concept", "recovery_concept"}:
+        if metric_kind == "task":
+            if is_recbm:
+                return ["y_raw_intervene_on_c_refined_h2_acc"]
+            return ["y_raw_intervene_on_c_h1_acc"]
+        if is_recbm:
+            return ["c_raw_intervene_on_c_refined_f1", "c_raw_intervene_on_c_f1"]
+        return ["c_raw_intervene_on_c_f1"]
+    raise ValueError(f"Unsupported comparison type: {corruption_type}")
+
+
+def first_existing_column(df, columns):
+    for column in columns:
+        if column in df.columns:
+            return column
+    return None
+
+
+def metric_value_for_row(row, metric_kind):
+    method_key = row["method_key"]
+    for column in method_metric_columns(row["corruption_type"], metric_kind, method_key):
+        if column in row.index and pd.notna(row[column]):
+            return pd.to_numeric(row[column], errors="coerce")
+    return np.nan
+
+
+def plot_concept_method_metric_comparison(results, corruption_type, metric_kind):
+    subset = results[
+        results["dataset"].isin(PLOT_DATASETS)
+        & results["corruption_type"].eq(corruption_type)
+    ].copy()
+    if subset.empty:
+        return []
+
+    subset["method_key"] = [
+        canonical_method_name(model, source_path)
+        for model, source_path in zip(subset.get("model", pd.Series([np.nan] * len(subset))), subset["source_path"])
+    ]
+    subset = subset[subset["method_key"].isin(METHOD_ORDER)].copy()
+    if subset.empty:
+        return []
+
+    subset["metric_value"] = subset.apply(lambda row: metric_value_for_row(row, metric_kind), axis=1)
+    subset = subset[pd.to_numeric(subset["metric_value"], errors="coerce").notna()]
+    if subset.empty:
+        return []
+
+    experiment_title_map = {
+        "intervention_concept": "Concept intervention",
+        "recovery_concept": "Concept recovery",
+    }
+    metric_title_map = {
+        "concept": ("Concept F1", "concept_f1"),
+        "task": ("Task accuracy", "task_acc"),
+    }
+    ylabel, metric_stem = metric_title_map[metric_kind]
+    title = f"{experiment_title_map[corruption_type]}: {ylabel} by method"
+
+    datasets = [dataset for dataset in PLOT_DATASETS if dataset in set(subset["dataset"])]
+    ncols = min(3, max(1, len(datasets)))
+    nrows = int(np.ceil(len(datasets) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(2.55 * ncols, 2.35 * nrows + 0.65), sharex=True, constrained_layout=False)
+    flat_axes = np.atleast_1d(axes).ravel()
+    legend_handles = {}
+
+    for ax, dataset in zip(flat_axes, datasets):
+        dataset_df = subset[subset["dataset"].eq(dataset)]
+        values_for_ylim = []
+        for method in METHOD_ORDER:
+            method_df = dataset_df[dataset_df["method_key"].eq(method)]
+            if method_df.empty:
+                continue
+            curve = (
+                method_df[["ratio", "metric_value"]]
+                .dropna()
+                .groupby("ratio", as_index=False)["metric_value"]
+                .mean()
+                .sort_values("ratio")
+            )
+            if curve.empty:
+                continue
+            values_for_ylim.append(curve["metric_value"].values)
+            line, = ax.plot(
+                curve["ratio"],
+                curve["metric_value"],
+                marker=METHOD_MARKER[method],
+                markersize=MARKER_SIZE,
+                linewidth=MAIN_LINE_WIDTH if method == "recbm" else LINE_WIDTH,
+                color=METHOD_COLOR[method],
+                alpha=0.94,
+                label=METHOD_LABEL[method],
+            )
+            legend_handles.setdefault(method, line)
+
+        ax.set_title(dataset.upper(), pad=3)
+        ax.set_xlabel("Intervention ratio")
+        ax.set_ylabel(ylabel)
+        ticks, ticklabels = sparse_ratio_ticks(dataset_df["ratio"].values if not dataset_df.empty else np.array([0.0, 1.0]))
+        ax.set_xticks(ticks)
+        ax.set_xticklabels(ticklabels)
+        if values_for_ylim:
+            joined = np.concatenate(values_for_ylim)
+            ax.set_ylim(max(0.0, float(np.nanmin(joined)) - 0.06), min(1.03, float(np.nanmax(joined)) + 0.06))
+        else:
+            ax.set_ylim(0.0, 1.03)
+        set_common_axis_style(ax)
+
+    handles = [legend_handles[m] for m in METHOD_ORDER if m in legend_handles]
+
+    for ax in flat_axes[len(datasets):]:
+        ax.axis("off")
+    labels = [METHOD_LABEL[m] for m in METHOD_ORDER if m in legend_handles]
+    if handles:
+        fig.legend(
+            handles,
+            labels,
+            frameon=False,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.955),
+            ncol=4,
+            handlelength=1.6,
+            columnspacing=1.0,
+            handletextpad=0.35,
+        )
+    fig.suptitle(title, y=1.015, fontsize=10.5, fontweight="bold")
+    fig.text(
+        0.5,
+        0.018,
+        "Comparison baselines use pre-plugin intervention outputs; ReCBM uses its refined prediction.",
+        ha="center",
+        va="bottom",
+        fontsize=6.8,
+        color="#666666",
+    )
+    fig.subplots_adjust(left=0.085, right=0.99, bottom=0.115, top=0.83, wspace=0.30, hspace=0.42)
+
+    out_dir_pdf = FIGURE_ROOT / "pdf" / "concept_intervention_recovery_comparison"
+    out_dir_png = FIGURE_ROOT / "png" / "concept_intervention_recovery_comparison"
+    out_dir_pdf.mkdir(parents=True, exist_ok=True)
+    out_dir_png.mkdir(parents=True, exist_ok=True)
+    prefix = "H.1" if corruption_type == "intervention_concept" and metric_kind == "concept" else \
+        "H.2" if corruption_type == "intervention_concept" else \
+        "H.3" if metric_kind == "concept" else "H.4"
+    stem = f"{prefix} {corruption_type}_{metric_stem}_baseline_methods"
+    pdf_path = out_dir_pdf / f"{stem}.pdf"
+    png_path = out_dir_png / f"{stem}.png"
+    fig.savefig(pdf_path, bbox_inches="tight")
+    fig.savefig(png_path, dpi=600, bbox_inches="tight")
+    plt.close(fig)
+    return [pdf_path, png_path]
+
+
+def plot_intervention_method_comparison(results):
+    saved_paths = []
+    for corruption_type in ["intervention_concept", "recovery_concept"]:
+        for metric_kind in ["concept", "task"]:
+            saved_paths.extend(plot_concept_method_metric_comparison(results, corruption_type, metric_kind))
+    return saved_paths
+
+MERGE_METHOD_ORDER = ["cbm", "indcbm", "jointcbm", "cem", "probcbm", "ecbm", "scbm", "recbm"]
+MERGE_EXPERIMENT_ORDER = [
+    "flip",
+    "missing",
+    "intervention_concept",
+    "intervention_uncertainty",
+    "recovery_concept",
+    "recovery_uncertainty",
+    "random_uncertainty_recovery",
+]
+MERGE_EXPERIMENT_STEM = {
+    "flip": "flip",
+    "missing": "missing",
+    "intervention_concept": "intervention_c",
+    "intervention_uncertainty": "intervention_u",
+    "recovery_concept": "recovery_c",
+    "recovery_uncertainty": "recovery_u",
+    "random_uncertainty_recovery": "random_intervention_uncertainty",
+}
+
+
+def filter_merge_experiment_subset(results, dataset, corruption_type):
+    subset = results[
+        results["dataset"].eq(dataset)
+        & results["corruption_type"].eq(corruption_type)
+    ].copy()
+    if subset.empty:
+        return subset
+    if corruption_type == "flip" and "flip_mode" in subset.columns:
+        subset = subset[subset["flip_mode"].fillna("").astype(str).isin(["hard"])]
+    if corruption_type == "missing" and "missing_value" in subset.columns:
+        subset = subset[subset["missing_value"].fillna(0.5).eq(0.5)]
+    if "correct_only" in subset.columns:
+        subset = subset[~subset["correct_only"].fillna(False).astype(bool)]
+    subset["method_key"] = [
+        canonical_method_name(model, source_path)
+        for model, source_path in zip(
+            subset.get("model", pd.Series([np.nan] * len(subset))),
+            subset.get("source_path", pd.Series([""] * len(subset))),
+        )
+    ]
+    return subset[subset["method_key"].isin(MERGE_METHOD_ORDER)].copy()
+
+
+def merge_metric_columns(corruption_type, metric_kind, method_key):
+    is_recbm = method_key == "recbm"
+    if corruption_type in {"flip", "missing"}:
+        if metric_kind == "task":
+            after = ["y_raw_corrupted_refined_h2_acc"] if is_recbm else ["y_raw_corrupted_refined_h1_acc"]
+            before = ["y_raw_corrupted_h2_acc"] if is_recbm else ["y_raw_corrupted_h1_acc"]
+            return "Corrupted", before, "Refined", after
+        return "Corrupted", ["c_raw_corrupted_f1"], "Refined", ["c_raw_corrupted_refined_f1"]
+    if corruption_type in {"intervention_concept", "recovery_concept"}:
+        if metric_kind == "task":
+            after = ["y_raw_intervene_on_c_refined_h2_acc"] if is_recbm else ["y_raw_intervene_on_c_refined_h1_acc", "y_raw_intervene_on_c_h1_acc"]
+            before = ["y_raw_refined_h2_acc"] if is_recbm else ["y_raw_refined_h1_acc", "y_raw_h1_acc"]
+            return "Initial refined", before, "Intervened", after
+        return "Initial refined", ["c_raw_refined_f1", "c_raw_f1"], "Intervened", ["c_raw_intervene_on_c_refined_f1", "c_raw_intervene_on_c_f1"]
+    if corruption_type in {"intervention_uncertainty", "recovery_uncertainty"}:
+        if metric_kind == "task":
+            after = ["y_raw_intervene_on_u_refined_h2_acc"] if is_recbm else ["y_raw_intervene_on_u_refined_h1_acc"]
+            before = ["y_raw_refined_h2_acc"] if is_recbm else ["y_raw_refined_h1_acc", "y_raw_h1_acc"]
+            return "Initial refined", before, "Intervened", after
+        return "Initial refined", ["c_raw_refined_f1", "c_raw_f1"], "Intervened", ["c_raw_intervene_on_u_refined_f1"]
+    if corruption_type == "random_uncertainty_recovery":
+        if metric_kind == "task":
+            after = ["y_raw_random_u_refined_h2_acc"] if is_recbm else ["y_raw_random_u_refined_h1_acc", "y_raw_random_u_refined_h2_acc"]
+            before = ["y_raw_refined_h2_acc"] if is_recbm else ["y_raw_refined_h1_acc", "y_raw_h1_acc"]
+            return "Initial refined", before, "Random uncertainty", after
+        return "Initial refined", ["c_raw_refined_f1", "c_raw_f1"], "Random uncertainty", ["c_raw_random_u_refined_f1"]
+    raise ValueError(f"Unsupported merge experiment: {corruption_type}")
+
+
+def curve_for_method(method_df, corruption_type, metric_kind, method_key):
+    before_label, before_candidates, after_label, after_candidates = merge_metric_columns(corruption_type, metric_kind, method_key)
+    before_col = first_existing_column(method_df, before_candidates)
+    after_col = first_existing_column(method_df, after_candidates)
+    if before_col is None or after_col is None:
+        return None
+    curve = method_df[["ratio", before_col, after_col]].copy()
+    curve[before_col] = pd.to_numeric(curve[before_col], errors="coerce")
+    curve[after_col] = pd.to_numeric(curve[after_col], errors="coerce")
+    curve = curve.dropna(subset=["ratio", before_col, after_col])
+    if curve.empty:
+        return None
+    curve = curve.groupby("ratio", as_index=False)[[before_col, after_col]].mean().sort_values("ratio")
+    return curve, before_col, after_col, before_label, after_label
+
+
+def plot_dataset_experiment_merged(results, dataset, corruption_type):
+    subset = filter_merge_experiment_subset(results, dataset, corruption_type)
+    if subset.empty:
+        return []
+    methods = [method for method in MERGE_METHOD_ORDER if method in set(subset["method_key"])]
+    if not methods:
+        return []
+
+    fig, axes = plt.subplots(len(methods), 2, figsize=(7.6, 1.42 * len(methods) + 0.55), sharex=False, constrained_layout=False)
+    axes = np.atleast_2d(axes)
+    xlabel = {
+        "flip": "Flip ratio",
+        "missing": "Missing ratio",
+        "intervention_concept": "Intervention ratio",
+        "intervention_uncertainty": "Intervention ratio",
+        "recovery_concept": "Recovery ratio",
+        "recovery_uncertainty": "Recovery ratio",
+        "random_uncertainty_recovery": "Uncertainty intervention ratio",
+    }[corruption_type]
+
+    legend_handles = None
+    for row_idx, method in enumerate(methods):
+        method_df = subset[subset["method_key"].eq(method)]
+        for col_idx, (metric_kind, ylabel) in enumerate([("task", "Task accuracy"), ("concept", "Concept F1")]):
+            ax = axes[row_idx, col_idx]
+            curve_info = curve_for_method(method_df, corruption_type, metric_kind, method)
+            if curve_info is None:
+                ax.axis("off")
+                continue
+            curve, before_col, after_col, before_label, after_label = curve_info
+            x = curve["ratio"].values
+            line_before, = ax.plot(
+                x,
+                curve[before_col].values,
+                marker="o",
+                markersize=MARKER_SIZE - 0.3,
+                linewidth=CLEAN_LINE_WIDTH,
+                linestyle="--",
+                color=COL_CORRUPTED,
+                alpha=0.9,
+                label=before_label,
+            )
+            line_after, = ax.plot(
+                x,
+                curve[after_col].values,
+                marker="s" if metric_kind == "task" else "D",
+                markersize=MARKER_SIZE - 0.1,
+                linewidth=MAIN_LINE_WIDTH,
+                color=COL_REF_H1 if metric_kind == "task" else COL_CONCEPT,
+                alpha=0.94,
+                label=after_label,
+            )
+            ax.fill_between(
+                x,
+                curve[before_col].values,
+                curve[after_col].values,
+                color=COL_FILL if metric_kind == "task" else COL_CONCEPT,
+                alpha=0.10,
+                linewidth=0,
+            )
+            ticks, ticklabels = sparse_ratio_ticks(x)
+            ax.set_xticks(ticks)
+            ax.set_xticklabels(ticklabels)
+            ax.set_xlabel(xlabel if row_idx == len(methods) - 1 else "")
+            ax.set_ylabel(ylabel)
+            ax.set_title(f"{METHOD_LABEL.get(method, method)} · {ylabel}", pad=2)
+            ax.set_ylim(y_min_for(curve[before_col], curve[after_col]), 1.03)
+            set_common_axis_style(ax)
+            if legend_handles is None:
+                legend_handles = [line_before, line_after]
+
+    if legend_handles:
+        fig.legend(
+            legend_handles,
+            [h.get_label() for h in legend_handles],
+            frameon=False,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.982),
+            ncol=2,
+            handlelength=1.7,
+            columnspacing=1.0,
+        )
+    fig.suptitle(f"{dataset.upper()} · {EXPERIMENT_LABEL[corruption_type]} · all methods", y=1.008, fontsize=10.5, fontweight="bold")
+    fig.subplots_adjust(left=0.085, right=0.99, bottom=0.055, top=0.925, wspace=0.26, hspace=0.72)
+
+    out_dir = FIGURE_ROOT / "png" / dataset / "merge_results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_path = out_dir / f"{MERGE_EXPERIMENT_STEM[corruption_type]}.png"
+    fig.savefig(png_path, dpi=600, bbox_inches="tight")
+    plt.close(fig)
+    return [png_path]
+
+
+def plot_dataset_eval_merged_results(results):
+    saved_paths = []
+    for dataset in PLOT_DATASETS:
+        for corruption_type in MERGE_EXPERIMENT_ORDER:
+            saved_paths.extend(plot_dataset_experiment_merged(results, dataset, corruption_type))
+    return saved_paths
 
 
 def main():
@@ -934,13 +1500,15 @@ def main():
         results["dataset"].isin(PLOT_DATASETS)
         & results["corruption_type"].isin({
             "flip", "missing", "intervention_concept", "intervention_uncertainty",
-            "recovery_concept", "recovery_uncertainty"
+            "recovery_concept", "recovery_uncertainty", "random_uncertainty_recovery"
         })
     ]
     for _, subset in plottable.groupby("source_path", dropna=False):
         saved_paths.extend(plot_required_two_panel(subset))
 
     saved_paths.extend(plot_comparison_classification())
+    saved_paths.extend(plot_intervention_method_comparison(results))
+    saved_paths.extend(plot_dataset_eval_merged_results(results))
 
     print("\nSaved figures:")
     for path in saved_paths:

@@ -59,7 +59,8 @@ def get_loader(datamodule, split: str):
 def collect_concepts_and_labels(loader) -> Tuple[torch.Tensor, torch.Tensor]:
     concepts = []
     labels = []
-    for _, y, c in loader:
+    for batch in loader:
+        _, y, c = batch[:3]
         concepts.append(c.float().cpu())
         labels.append(y.long().cpu())
     return torch.cat(concepts, dim=0), torch.cat(labels, dim=0)

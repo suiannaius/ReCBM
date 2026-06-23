@@ -4,8 +4,18 @@ exp_name: skin
 
 model:
   A_init_path: ./A_inits/skin_Ainit.pt
-  train_time_intervention: true
   oracle_task_head_init_path: checkpoints/oracle_task_heads/skin_task_head.pt
+
+  coef_refined_concept_bce: 0.0
+  coef_refined_concept_aug_bce: 0.0
+  coef_refinement_direction: 10.0
+  coef_relation_direction: 10.0
+  trainable_A: true
+  trainable_relation_scale: false
+  train_time_concept_state_aug: true
+  concept_aug_ratio: 0.1
+
+
 # data configs
 data:
   data_dir: ./Datasets/F17k

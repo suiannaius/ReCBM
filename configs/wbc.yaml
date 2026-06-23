@@ -4,8 +4,10 @@ exp_name: wbc
 
 model:
   A_init_path: ./A_inits/wbc_Ainit.pt
-  train_time_intervention: true
   oracle_task_head_init_path: checkpoints/oracle_task_heads/wbc_task_head.pt
+
+  trainable_A: true
+  train_time_concept_state_aug: true
 # data configs
 data:
   data_dir: ./Datasets/PBC

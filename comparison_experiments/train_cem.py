@@ -62,10 +62,13 @@ def build_optimizer(model, args):
 def run_epoch(model, loader, device, args, optimizer=None):
     model.train(optimizer is not None)
     total, count = 0.0, 0
-    for x, y, c in tqdm(loader, leave=False, desc='train' if optimizer else 'eval'):
+    for batch in tqdm(loader, leave=False, desc='train' if optimizer else 'eval'):
+        x, y, c = batch[:3]
+        concept_mask = batch[3] if len(batch) > 3 else torch.ones_like(c)
         x, y, c = x.to(device), y.to(device), c.float().to(device)
+        concept_mask = concept_mask.float().to(device)
         out = model(x, c_true=c, intervention_prob=args.training_intervention_prob if optimizer is not None else 0.0)
-        loss = args.concept_loss_weight * model.concept_loss(out, c) + args.task_loss_weight * model.task_loss(out, y)
+        loss = args.concept_loss_weight * model.concept_loss(out, c, concept_mask=concept_mask) + args.task_loss_weight * model.task_loss(out, y)
         if optimizer is not None:
             optimizer.zero_grad(); loss.backward(); optimizer.step()
         total += float(loss.detach().cpu()) * x.size(0); count += x.size(0)
