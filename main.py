@@ -1,3 +1,12 @@
+"""Train ReCBM with the two stages described in the main paper and Appendix E.
+
+Stage 1 trains the encoder, evidential concept predictor, and task predictor.
+The callback switches to Stage 2, freezes the encoder and concept predictor,
+initializes the task predictor from Stage 1, and optimizes relational
+refinement. The final ``last.pt`` checkpoint is used by the reported standard
+evaluation and analysis scripts.
+"""
+
 import pytorch_lightning as pl
 from models.crf import ReCBM
 from utils import setup_logger
@@ -12,8 +21,10 @@ def main(configs):
     datamodule = get_datamodules(configs)
     callbacks = get_callbacks(configs)
 
+    use_cpu = configs.device == "cpu"
     trainer = pl.Trainer(
-        devices=[configs.device],
+        accelerator="cpu" if use_cpu else "auto",
+        devices=1 if use_cpu else [configs.device],
         logger=logger,
         max_epochs=configs.opt.max_epochs,
         log_every_n_steps=configs.log.log_every_n_steps,

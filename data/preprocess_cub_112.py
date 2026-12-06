@@ -35,7 +35,7 @@ def resolve_cub_files(cub_root: Path):
 
 
 def build_uncertainty_map():
-    # 与 CBM data_processing.py 一致
+    # Match the preprocessing used by the original CBM implementation.
     # 1 = not visible, 2 = guessing, 3 = probably, 4 = definitely
     return {
         1: {1: 0.0, 2: 0.5, 3: 0.75, 4: 1.0},
@@ -99,7 +99,8 @@ def extract_data(cub_root: Path, val_ratio: float = 0.2, seed=None):
     train_val_data, test_data = [], []
 
     folder_list = [f for f in os.listdir(data_path) if (data_path / f).is_dir()]
-    folder_list.sort()  # 与作者一致：按文件夹名排序，class_label = enumerate 后的索引
+    # Sort folders so that the enumerated index defines the class label.
+    folder_list.sort()
 
     for i, folder in enumerate(folder_list):
         folder_path = data_path / folder
@@ -107,7 +108,7 @@ def extract_data(cub_root: Path, val_ratio: float = 0.2, seed=None):
             cf for cf in os.listdir(folder_path)
             if (folder_path / cf).is_file() and not cf.startswith(".")
         ]
-        # 作者原代码没有 sort 这一行，这里保持不排序
+        # Preserve the original implementation by leaving this list unsorted.
         for cf in classfile_list:
             img_path = str((folder_path / cf).resolve())
             img_id = path_to_id_map[img_path]
@@ -149,7 +150,7 @@ def main():
     parser.add_argument("--save_dir", type=str, required=True)
     parser.add_argument("--val_ratio", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=None,
-                        help="Default None to match author's unseeded shuffle; set an int only if you want reproducibility.")
+                        help="Optional seed for the preprocessing shuffle.")
     args = parser.parse_args()
 
     cub_root = Path(args.cub_root)
@@ -174,8 +175,7 @@ def main():
         for x in class_names:
             f.write(x + "\n")
 
-    print(f"train={len(train_data)}, val={len(val_data)}, test={len(test_data)}")
-    print(f"saved to {save_dir}")
+    pass
 
 
 if __name__ == "__main__":

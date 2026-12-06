@@ -8,7 +8,6 @@ model:
   backbone: vector_mlp
   vector_hidden_dim: 128
   A_init_path: ./A_inits/synthetic_Ainit.pt
-  oracle_task_head_init_path: checkpoints/oracle_task_heads/synthetic_task_head.pt
 
   trainable_A: true
   train_time_concept_state_aug: true

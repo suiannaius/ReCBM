@@ -1,3 +1,12 @@
+"""Initialize the three relation matrices as described in Appendix B.
+
+For every concept pair, the implementation compares empirical contingency
+cell frequencies with their independence expectations, uses Wilson upper
+bounds to avoid overconfident sparse relations, and applies the expected
+support factor before constructing co-occurrence, implication, and exclusion
+strengths.
+"""
+
 from __future__ import annotations
 
 import torch

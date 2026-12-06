@@ -50,7 +50,7 @@ class CUB112DataModule(pl.LightningDataModule):
         with open(self.data_dir / "class_names.txt", "r", encoding="utf-8") as f:
             self.classes = [line.strip() for line in f if line.strip()]
 
-        # 严格沿用作者 dataset.py 的 transform 风格
+        # Follow the transform configuration used by the original dataset implementation.
         self.train_transform = transforms.Compose([
             transforms.ColorJitter(brightness=32 / 255, saturation=(0.5, 1.5)),
             transforms.RandomResizedCrop(self.img_size),

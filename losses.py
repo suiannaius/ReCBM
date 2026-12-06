@@ -1,4 +1,11 @@
 
+"""Training losses used by ReCBM.
+
+This file contains the evidential concept objective used in Stage 1 and the
+relation, direction, uncertainty error, and semantic conflict objectives used
+in Stage 2. Their combination is specified by the final YAML configurations.
+"""
+
 import torch
 import torch.nn.functional as F
 
@@ -280,4 +287,3 @@ def concept_uncertainty_tail_ranking_loss(
 
     pairwise_margin = correct_high.unsqueeze(0) - wrong_low.unsqueeze(1) + float(margin)
     return F.softplus(pairwise_margin).mean()
-

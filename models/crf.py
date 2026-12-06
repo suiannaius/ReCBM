@@ -1,3 +1,11 @@
+"""ReCBM model and uncertainty conditioned relational refinement.
+
+``ConceptRelationNet`` implements the co-occurrence, implication, and
+exclusion messages, together with the source, receiver, and preservation
+gates defined in the main paper. ``ReCBM`` implements the two training stages
+and their objectives summarized in Supplementary Appendix E.
+"""
+
 import os
 import torch
 import torch.nn as nn
@@ -62,6 +70,8 @@ class ConceptRelationNet(nn.Module):
         learnable_update_scale=True,
         trainable_relation_scale=False,
         relation_scale_max=3.0,
+        disabled_relations=None,
+        gating_mode="normal",
     ):
         super().__init__()
         self.n_concepts = int(n_concepts)
@@ -70,6 +80,20 @@ class ConceptRelationNet(nn.Module):
         self.learnable_update_scale = bool(learnable_update_scale)
         self.trainable_relation_scale = bool(trainable_relation_scale)
         self.relation_scale_max = float(relation_scale_max)
+        self.disabled_relations = frozenset(disabled_relations or [])
+        valid_relations = {"co", "imp", "exc"}
+        unknown_relations = self.disabled_relations - valid_relations
+        if unknown_relations:
+            raise ValueError(
+                "disabled_relations contains unknown relation families: "
+                f"{sorted(unknown_relations)}; expected a subset of {sorted(valid_relations)}"
+            )
+        self.gating_mode = str(gating_mode)
+        if self.gating_mode not in {"normal", "all_one"}:
+            raise ValueError(
+                "gating_mode must be one of ['all_one', 'normal'], "
+                f"got {self.gating_mode!r}"
+            )
         if self.relation_scale_max < 1.0:
             raise ValueError(
                 "relation_scale_max must be >= 1, "
@@ -134,6 +158,15 @@ class ConceptRelationNet(nn.Module):
         A_co = A_co * (1.0 - eye)
         A_imp = A_imp * (1.0 - eye)
         A_exc = A_exc * (1.0 - eye)
+        # Mask relation families in the differentiable forward path. Multiplying
+        # by zero also guarantees that disabled relation parameters receive no
+        # gradient from either refinement or relation losses.
+        if "co" in self.disabled_relations:
+            A_co = A_co * 0.0
+        if "imp" in self.disabled_relations:
+            A_imp = A_imp * 0.0
+        if "exc" in self.disabled_relations:
+            A_exc = A_exc * 0.0
         return A_co, A_imp, A_exc
 
 
@@ -254,6 +287,8 @@ class ConceptRelationNet(nn.Module):
         }
 
     def _get_source_gate(self, u, source_violation):
+        if self.gating_mode == "all_one":
+            return torch.ones_like(u)
         coefficients = self._positive_gate_coefficients()
         certainty = (1.0 - u).clamp(0.0, 1.0)
         source_logits = (
@@ -264,6 +299,8 @@ class ConceptRelationNet(nn.Module):
         return source_gate
 
     def _get_receiver_gate(self, u, receiver_violation):
+        if self.gating_mode == "all_one":
+            return torch.ones_like(u)
         coefficients = self._positive_gate_coefficients()
         receiver_logits = (
             coefficients["receiver_uncertainty"] * u
@@ -273,6 +310,14 @@ class ConceptRelationNet(nn.Module):
         return torch.sigmoid(receiver_logits)
 
     def _get_anchor_gate(self, mass_gate, u):
+        if self.gating_mode == "all_one":
+            # The anchor is a preservation weight rather than an update gate:
+            # p_refined = anchor * p_input + (1 - anchor) * p_updated.
+            # Returning one here would therefore discard every relation update
+            # and turn the ablation into an identity/no-refinement baseline.
+            # For the ungated ablation, source and receiver gates are one while
+            # the preservation anchor is zero, so relation updates reach output.
+            return torch.zeros_like(u)
         certainty = (1.0 - u).clamp(0.0, 1.0)
         anchor_gate = (1.0 - mass_gate.clamp(0.0, 1.0)) * certainty
         return anchor_gate
@@ -618,6 +663,8 @@ class ReCBM(pl.LightningModule):
             learnable_update_scale=cfgs.model.learnable_update_scale,
             trainable_relation_scale=bool(getattr(cfgs.model, "trainable_relation_scale", False)),
             relation_scale_max=float(getattr(cfgs.model, "relation_scale_max", 3.0)),
+            disabled_relations=getattr(cfgs.model, "disabled_relations", []),
+            gating_mode=str(getattr(cfgs.model, "gating_mode", "normal")),
         )
 
         task_head_hidden_dim = getattr(cfgs.model, "task_head_hidden_dim", None)
@@ -663,7 +710,7 @@ class ReCBM(pl.LightningModule):
                 stage2_lr for _ in opt_raw_task_head.param_groups
             ]
         self._raw_task_head_stage2_lr_initialized = True
-        self.print(f"[task head] reset raw task head Stage-2 lr to {stage2_lr:.6g}")
+        pass
 
     def _freeze_bn(self, module):
         for m in module.modules():
@@ -681,7 +728,7 @@ class ReCBM(pl.LightningModule):
             return
         self.task_head_refined.load_state_dict(self.task_head_raw.state_dict())
         self._refined_head_initialized_from_raw = True
-        self.print("[task head] initialized task_head_refined from trained task_head_raw")
+        pass
 
     def _load_oracle_task_head_init(self):
         if self.oracle_task_head_init_path is None or str(self.oracle_task_head_init_path).strip() == "":
@@ -692,7 +739,7 @@ class ReCBM(pl.LightningModule):
                 f"oracle_task_head_init_path not found: {init_path}"
             )
 
-        print(f"[oracle_task_head_init] loading from {init_path}", flush=True)
+        pass
         ckpt = torch.load(init_path, map_location="cpu", weights_only=True)
         state_dict = ckpt.get("task_head_state_dict", ckpt.get("state_dict", ckpt))
         metadata = ckpt.get("metadata", {})
@@ -707,7 +754,7 @@ class ReCBM(pl.LightningModule):
                 f"ckpt={metadata['n_classes']}, model={self.n_classes}"
             )
         self.task_head_raw.load_state_dict(state_dict, strict=True)
-        print(f"[oracle_task_head_init] initialized task_head_raw from {init_path}", flush=True)
+        pass
 
     def extract_raw_concepts(self, x):
         feature = self.pre_concept_model(x)
@@ -1142,7 +1189,7 @@ class ReCBM(pl.LightningModule):
         self._load_oracle_task_head_init()
 
         if self.A_init_path is None or str(self.A_init_path).strip() == "":
-            self.print("[A_init] no init path provided -> using default raw A init")
+            pass
             return
         if not os.path.exists(self.A_init_path):
             raise FileNotFoundError(f"A_init_path not found: {self.A_init_path}")
@@ -1163,7 +1210,7 @@ class ReCBM(pl.LightningModule):
                     dtype=self.concept_relation_net.concept_prior.dtype,
                 ).clamp(0.0, 1.0)
                 self.concept_relation_net.concept_prior.copy_(prior)
-        print(f"[A_init] loaded from {self.A_init_path}", flush=True)
+        pass
 
     def on_train_epoch_start(self):
         if self.current_epoch >= self.stage1_epochs:
@@ -1268,7 +1315,7 @@ class ReCBM(pl.LightningModule):
         refine_path_params = relation_params + list(self.task_head_refined.parameters())
         opt_refine_path = torch.optim.AdamW(
             refine_path_params,
-            lr=self.opt_cfgs.lr_g * 0.5,  # 可以考虑 Stage2 lr 比 Stage1 小，例如 lr_g_stage2 = lr_g * 0.5
+            lr=self.opt_cfgs.lr_g * 0.5,  # Stage 2 starts at half the Stage 1 learning rate.
             weight_decay=self.l2_weight
         )
 

@@ -1,44 +1,26 @@
-# Large local data and model artifacts
-Datasets/
-checkpoints/
-
-# Python cache/build artifacts
 __pycache__/
 *.py[cod]
-*$py.class
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.ipynb_checkpoints/
-
-# Local runtime/cache output
-.cache/
-logs/
-
-
-# Experiment outputs and generated analysis artifacts
-eval_results/
-xlxs/
-*.xlsx
-relations/
-figures/
-A_inits/
-
-# Virtual environments
 .venv/
-venv/
-env/
-
-# Editor/OS noise
+.env
 .DS_Store
 
-case_study/results/
-# z_scripts*.txt
-.vscode/
-
-# Oversized checkpoints stay local unless Git LFS is configured
-comparison_experiments/outputs/*/ecbm/checkpoints/*.pt
-
-# Model checkpoints stay local unless Git LFS is configured
+Datasets/
+A_inits/
+checkpoints/
+logs/
+lightning_logs/
+relations/
+xlxs/
+training_reports/
+eval_results/
+results/
+results_*/
+outputs/
 *.pt
+*.pth
 *.ckpt
+*.safetensors
+*.pkl
+*.npy
+*.npz
+*.xlsx

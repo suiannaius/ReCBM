@@ -4,7 +4,6 @@ exp_name: cub112
 
 model:
   A_init_path: ./A_inits/cub112_Ainit.pt
-  oracle_task_head_init_path: checkpoints/oracle_task_heads/cub112_task_head.pt
   
   num_refine_steps: 10
 

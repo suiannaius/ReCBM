@@ -1,3 +1,9 @@
+"""Evaluate recovery after the missing concept corruption in Appendix D.
+
+Selected concept entries are replaced by the unknown state ``(p, u) =
+(0.5, 1)`` before the fixed number of relational refinement iterations.
+"""
+
 import argparse
 import os
 import shutil
@@ -22,10 +28,12 @@ from eval_common import (
     add_state_metrics,
     add_masked_transition_rates,
     add_masked_transition_metrics,
+    add_unmasked_collateral_metrics,
     add_violation_metrics,
     print_key_metrics,
     set_eval_seed,
     unpack_batch,
+    mask_fingerprint,
     run_quiet_subprocess,
 )
 
@@ -57,23 +65,16 @@ def get_ordered_table_keys():
 
 def print_table_metrics(summary):
     ordered_keys = get_ordered_table_keys()
-    print("\n" + "=" * 100)
-    print("[concept_missing] Ordered Table Metrics")
-    print("=" * 100)
+    pass
     for key in ordered_keys:
         value = summary.get(key, None)
         if value is None:
-            print(f"{key:85s}: MISSING")
+            pass
         elif isinstance(value, float):
-            print(f"{key:85s}: {value:.6f}")
+            pass
         else:
-            print(f"{key:85s}: {value}")
-    print("-" * 100)
-    print("CSV values:")
-    print(",".join("" if summary.get(key, None) is None else f"{float(summary[key]):.6f}" for key in ordered_keys))
-    print("TSV values:")
-    print("\t".join("" if summary.get(key, None) is None else f"{float(summary[key]):.6f}" for key in ordered_keys))
-    print("=" * 100 + "\n")
+            pass
+    pass
 
 
 @torch.no_grad()
@@ -121,6 +122,13 @@ def parse_exp_args(remaining):
     parser.add_argument("--high-conf-only", action="store_true")
     parser.add_argument("--high-threshold", type=float, default=0.7)
     parser.add_argument("--uncertainty-target", type=float, default=0.95)
+    parser.add_argument(
+        "--changed-uncertainty-mode",
+        type=str,
+        default="set",
+        choices=["set", "keep"],
+        help="Use 'keep' to preserve the model's original uncertainty at missing positions.",
+    )
     parser.add_argument("--raw-unchanged-uncertainty", type=str, default="keep", choices=["keep", "zero", "constant"])
     parser.add_argument("--refined-unchanged-uncertainty", type=str, default="zero", choices=["keep", "zero", "constant"])
     parser.add_argument("--unchanged-uncertainty-value", type=float, default=0.0)
@@ -194,9 +202,7 @@ def run_ratio_sweep(common_args, exp_args):
                 "--save-path",
                 ratio_path,
             ]
-            # print("\n" + "=" * 100)
-            print(f"[sweep] running missing_ratio={ratio}")
-            # print("=" * 100)
+            pass
             run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
@@ -216,7 +222,7 @@ def run_ratio_sweep(common_args, exp_args):
         f.write("\t".join(["ratio"] + header) + "\n")
         for row in rows:
             f.write("\t".join(row) + "\n")
-    print(f"[saved] {sweep_path}")
+    pass
 
 
 def apply_missing(c_input, exp_args, candidate_mask=None):
@@ -298,6 +304,7 @@ def main():
             u_raw,
             raw_mask,
             changed_value=exp_args.uncertainty_target,
+            changed_mode=exp_args.changed_uncertainty_mode,
             unchanged_mode=exp_args.raw_unchanged_uncertainty,
             unchanged_value=exp_args.unchanged_uncertainty_value,
         )
@@ -320,6 +327,7 @@ def main():
                 u_raw,
                 raw_refined_mask,
                 changed_value=exp_args.uncertainty_target,
+                changed_mode=exp_args.changed_uncertainty_mode,
                 unchanged_mode=exp_args.refined_unchanged_uncertainty,
                 unchanged_value=exp_args.unchanged_uncertainty_value,
             )
@@ -350,6 +358,7 @@ def main():
 
     summary = {}
     summary["raw_missing_ratio_actual"] = float(data["raw_mask"].float().mean().item())
+    summary["raw_missing_mask_sha256"] = mask_fingerprint(data["raw_mask"])
 
     if run_refined_missing:
         summary["raw_refined_missing_ratio_actual"] = float(data["raw_refined_mask"].float().mean().item())
@@ -388,6 +397,15 @@ def main():
         c_gt=data["c"],
         mask=data["raw_mask"],
         reference_clean=data["c_raw"],
+    )
+
+    add_unmasked_collateral_metrics(
+        summary,
+        c_before=data["c_raw_missing"],
+        c_after=data["c_raw_missing_refined"],
+        c_gt=data["c"],
+        mask=data["raw_mask"],
+        prefix="c_raw_missing_to_c_raw_missing_refined",
     )
 
     if run_refined_missing:

@@ -1,3 +1,10 @@
+"""Evaluate recovery after the flipped concept corruption in Appendix D.
+
+The same sampled entry mask is applied throughout a ratio evaluation. Each
+selected probability is thresholded, the resulting binary prediction is
+reversed, and its uncertainty is set to one before relational refinement.
+"""
+
 import argparse
 import os
 import shutil
@@ -29,6 +36,7 @@ from eval_common import (
     print_key_metrics,
     set_eval_seed,
     unpack_batch,
+    mask_fingerprint,
 )
 
 
@@ -91,23 +99,16 @@ def get_ordered_table_keys():
 
 def print_table_metrics(summary):
     ordered_keys = get_ordered_table_keys()
-    print("\n" + "=" * 100)
-    print("[random_flip] Ordered Table Metrics")
-    print("=" * 100)
+    pass
     for key in ordered_keys:
         value = summary.get(key, None)
         if value is None:
-            print(f"{key:85s}: MISSING")
+            pass
         elif isinstance(value, float):
-            print(f"{key:85s}: {value:.6f}")
+            pass
         else:
-            print(f"{key:85s}: {value}")
-    print("-" * 100)
-    print("CSV values:")
-    print(",".join("" if summary.get(key, None) is None else f"{float(summary[key]):.6f}" for key in ordered_keys))
-    print("TSV values:")
-    print("\t".join("" if summary.get(key, None) is None else f"{float(summary[key]):.6f}" for key in ordered_keys))
-    print("=" * 100 + "\n")
+            pass
+    pass
 
 
 @torch.no_grad()
@@ -161,6 +162,13 @@ def parse_exp_args(remaining):
     parser.add_argument("--sweep-ratios", type=str, default=None)
     parser.add_argument("--flip-mode", type=str, default="invert", choices=["invert", "hard", "swap_side"])
     parser.add_argument("--uncertainty-target", type=float, default=0.95)
+    parser.add_argument(
+        "--changed-uncertainty-mode",
+        type=str,
+        default="set",
+        choices=["set", "keep"],
+        help="Use 'keep' to preserve the model's original uncertainty at flipped positions.",
+    )
     parser.add_argument("--raw-unchanged-uncertainty", type=str, default="keep", choices=["keep", "zero", "constant"])
     parser.add_argument("--refined-unchanged-uncertainty", type=str, default="zero", choices=["keep", "zero", "constant"])
     parser.add_argument("--unchanged-uncertainty-value", type=float, default=0.0)
@@ -209,7 +217,7 @@ def _run_quiet_subprocess(cmd):
     )
     if result.returncode != 0:
         if result.stdout:
-            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+            pass
         raise subprocess.CalledProcessError(result.returncode, cmd)
 
 def run_ratio_sweep(common_args, exp_args):
@@ -241,9 +249,7 @@ def run_ratio_sweep(common_args, exp_args):
                 "--save-path",
                 ratio_path,
             ]
-            # print("\n" + "=" * 100)
-            print(f"[sweep] running flip_ratio={ratio}")
-            # print("=" * 100)
+            pass
             _run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
@@ -263,7 +269,7 @@ def run_ratio_sweep(common_args, exp_args):
         f.write("\t".join(["ratio"] + header) + "\n")
         for row in rows:
             f.write("\t".join(row) + "\n")
-    print(f"[saved] {sweep_path}")
+    pass
 
 
 def main():
@@ -337,6 +343,7 @@ def main():
             u_raw,
             raw_mask,
             changed_value=exp_args.uncertainty_target,
+            changed_mode=exp_args.changed_uncertainty_mode,
             unchanged_mode=exp_args.raw_unchanged_uncertainty,
             unchanged_value=exp_args.unchanged_uncertainty_value,
         )
@@ -365,6 +372,7 @@ def main():
                 u_raw,
                 raw_refined_mask,
                 changed_value=exp_args.uncertainty_target,
+                changed_mode=exp_args.changed_uncertainty_mode,
                 unchanged_mode=exp_args.refined_unchanged_uncertainty,
                 unchanged_value=exp_args.unchanged_uncertainty_value,
             )
@@ -405,6 +413,7 @@ def main():
 
     summary = {}
     summary["raw_flip_ratio_actual"] = float(data["raw_mask"].float().mean().item())
+    summary["raw_flip_mask_sha256"] = mask_fingerprint(data["raw_mask"])
 
     if run_refined_corruption:
         summary["raw_refined_flip_ratio_actual"] = float(data["raw_refined_mask"].float().mean().item())

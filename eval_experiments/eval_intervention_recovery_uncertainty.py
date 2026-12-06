@@ -1,3 +1,11 @@
+"""Evaluate the uncertainty intervention protocol in Appendix H.
+
+The script constructs incorrect predictions with low uncertainty and correct
+predictions with high uncertainty. During the intervention it changes only
+their uncertainty values, leaving the corrupted probabilities fixed. This
+isolates the effect of the reliability signal used by relational refinement.
+"""
+
 import argparse
 import os
 import shutil
@@ -46,6 +54,9 @@ def get_ordered_table_keys():
         "y_raw_refined_h2_acc",
         "y_raw_intervene_on_u_refined_h1_acc",
         "y_raw_intervene_on_u_refined_h2_acc",
+        "c_raw_acc",
+        "c_raw_refined_acc",
+        "c_raw_intervene_on_u_refined_acc",
         "c_raw_f1",
         "c_raw_refined_f1",
         "c_raw_intervene_on_u_refined_f1",
@@ -60,21 +71,16 @@ def get_ordered_table_keys():
 
 def print_table_metrics(summary):
     ordered_keys = get_ordered_table_keys()
-    print("\n" + "=" * 100)
-    print("[recovery_uncertainty_intervention] Ordered Table Metrics")
-    print("=" * 100)
+    pass
     for key in ordered_keys:
         value = summary.get(key, None)
         if value is None:
-            print(f"{key:85s}: MISSING")
+            pass
         elif isinstance(value, float):
-            print(f"{key:85s}: {value:.6f}")
+            pass
         else:
-            print(f"{key:85s}: {value}")
-    print("-" * 100)
-    print("TSV values:")
-    print("\t".join("" if summary.get(key, None) is None else f"{float(summary[key]):.6f}" for key in ordered_keys))
-    print("=" * 100 + "\n")
+            pass
+    pass
 
 
 def _ratio_tag(ratio):
@@ -131,9 +137,7 @@ def run_ratio_sweep(common_args, exp_args):
                 cmd.extend([ratio_arg_name, str(ratio)])
             cmd.extend(["--save-path", ratio_path])
 
-            # print("\n" + "=" * 100)
-            print(f"[sweep] running intervention_ratio={ratio}")
-            # print("=" * 100)
+            pass
             run_quiet_subprocess(cmd)
 
             table_path = os.path.splitext(ratio_path)[0] + "_table.tsv"
@@ -153,7 +157,7 @@ def run_ratio_sweep(common_args, exp_args):
         f.write("\t".join(["ratio"] + header) + "\n")
         for row in rows:
             f.write("\t".join(row) + "\n")
-    print(f"[saved] {sweep_path}")
+    pass
 
 
 @torch.no_grad()
@@ -327,9 +331,7 @@ def corrupt_for_recovery(c_prob, mask, mode="hard"):
 
 
 def print_key_metrics_uncertainty(summary: dict, experiment: str = "recovery_uncertainty_intervention"):
-    print("\n" + "=" * 100)
-    print(f"[{experiment}] Key Metrics")
-    print("=" * 100)
+    pass
 
     groups = [
         ("Performance", [
@@ -353,18 +355,16 @@ def print_key_metrics_uncertainty(summary: dict, experiment: str = "recovery_unc
     ]
 
     for title, keys in groups:
-        print("-" * 100)
-        print(f"[{title}]")
-        print("-" * 100)
+        pass
         for key in keys:
             if key in summary:
                 value = summary[key]
                 if isinstance(value, float):
-                    print(f"{key:50s}: {value:.6f}")
+                    pass
                 else:
-                    print(f"{key:50s}: {value}")
+                    pass
 
-    print("=" * 100 + "\n")
+    pass
 
 
 def main():

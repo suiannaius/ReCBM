@@ -1,4 +1,3 @@
-# callbacks_final.py
 import json
 import torch
 import os
@@ -255,7 +254,7 @@ class ComputeMetric(Callback):
         }
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
-        print(f"[saved] {out_path}")
+        pass
 
 
 class RelationMonitor(Callback):
@@ -305,7 +304,7 @@ class ExportConceptRelations(Callback):
         with pd.ExcelWriter(out_path, engine="openpyxl") as writer:
             for sheet_name, df in dfs.items():
                 df.to_excel(writer, sheet_name=sheet_name)
-        print(f"[ExportConceptRelations] Saved: {out_path}")
+        pass
 
     def on_test_end(self, trainer, pl_module):
         if self.export_on_test_end:
@@ -314,11 +313,12 @@ class ExportConceptRelations(Callback):
 
 class ExtractRelations(Callback):
     """Extract refined concept relations to txt file."""
-    def __init__(self, exp_name, threshold=0.7):
+    def __init__(self, exp_name, threshold=0.7, save_dir="./relations"):
         self.threshold = threshold
-        save_dir = Path("./relations")
-        save_dir.mkdir(exist_ok=True)
+        save_dir = Path(save_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
         self.save_path = save_dir / f"{exp_name}_relations_refined.txt"
+        self.save_path.parent.mkdir(parents=True, exist_ok=True)
 
     def on_predict_end(self, trainer, pl_module):
         gnn = pl_module.concept_relation_net
@@ -349,7 +349,7 @@ class ExtractRelations(Callback):
         with open(self.save_path, "w") as f:
             for r in relations:
                 f.write(r + "\n")
-        print(f"[ExtractRelations] Saved {len(relations)} relations to {self.save_path}")
+        pass
 
 
 class FixedCheckpointCleanup(Callback):
@@ -385,10 +385,12 @@ class FixedLastCheckpoint(Callback):
 
 
 def get_callbacks(cfgs):
+    eval_save_dir = getattr(getattr(cfgs, "eval", {}), "save_dir", "eval_results")
+    relations_save_dir = getattr(getattr(cfgs, "relations", {}), "save_dir", "./relations")
     callbacks = [
-        ComputeMetric(exp_name=cfgs.exp_name),
+        ComputeMetric(exp_name=cfgs.exp_name, save_root=eval_save_dir),
         RelationMonitor(),
-        ExtractRelations(cfgs.exp_name, threshold=0.5),
+        ExtractRelations(cfgs.exp_name, threshold=0.5, save_dir=relations_save_dir),
         ExportConceptRelations(
             save_dir=f"{cfgs.xlxs.save_dir}/{cfgs.exp_name}",
             filename="concept_relations_refined.xlsx",

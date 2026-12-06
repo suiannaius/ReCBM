@@ -7,48 +7,48 @@ import torch
 
 
 CONCEPT_NAMES = [
-    "密码验证通过",
-    "多因素验证通过",
-    "已登记设备",
-    "新设备",
-    "常用地点",
-    "异常地点",
-    "失败次数达到阈值",
-    "账号已锁定",
-    "登录成功",
-    "管理员账号",
-    "执行管理员操作",
-    "被策略拦截",
+    "Password verified",
+    "Multi-Factor Authentication verified",
+    "Registered device",
+    "New device",
+    "Usual location",
+    "Anomalous location",
+    "Failed attempts reach threshold",
+    "Account locked",
+    "Login succeeds",
+    "Administrator account",
+    "Administrator operation",
+    "Login blocked by policy",
 ]
 
 CLASS_NAMES = [
-    "正常访问",
-    "凭证异常",
-    "设备或地点异常",
-    "策略拦截或高权限风险",
+    "Normal access",
+    "Credential anomaly",
+    "Device or location anomaly",
+    "Policy block or privilege risk",
 ]
 
 IMP_RELATIONS = [
-    (8, 0),   # 登录成功 -> 密码验证通过
-    (8, 1),   # 登录成功 -> 多因素验证通过
-    (6, 7),   # 失败次数达到阈值 -> 账号已锁定
-    (7, 11),  # 账号已锁定 -> 被策略拦截
-    (10, 9),  # 执行管理员操作 -> 管理员账号
+    (8, 0),   # Login succeeds -> Password verified
+    (8, 1),   # Login succeeds -> Multi-Factor Authentication verified
+    (6, 7),   # Failed attempts reach threshold -> Account locked
+    (7, 11),  # Account locked -> Login blocked by policy
+    (10, 9),  # Administrator operation -> Administrator account
 ]
 
 EXC_RELATIONS = [
-    (2, 3),   # 已登记设备 excludes 新设备
-    (4, 5),   # 常用地点 excludes 异常地点
-    (7, 8),   # 账号已锁定 excludes 登录成功
-    (11, 8),  # 被策略拦截 excludes 登录成功
+    (2, 3),   # Registered device excludes New device
+    (4, 5),   # Usual location excludes Anomalous location
+    (7, 8),   # Account locked excludes Login succeeds
+    (11, 8),  # Login blocked by policy excludes Login succeeds
 ]
 
 CO_RELATIONS = [
-    (0, 1),   # 密码验证通过 <-> 多因素验证通过
-    (2, 4),   # 已登记设备 <-> 常用地点
-    (3, 5),   # 新设备 <-> 异常地点
-    (6, 7),   # 失败次数达到阈值 <-> 账号已锁定
-    (9, 10),  # 管理员账号 <-> 执行管理员操作
+    (0, 1),   # Password verified <-> Multi-Factor Authentication verified
+    (2, 4),   # Registered device <-> Usual location
+    (3, 5),   # New device <-> Anomalous location
+    (6, 7),   # Failed attempts reach threshold <-> Account locked
+    (9, 10),  # Administrator account <-> Administrator operation
 ]
 
 
@@ -70,19 +70,19 @@ def build_ground_truth_A():
 
 def base_probabilities(label):
     p = np.full(len(CONCEPT_NAMES), 0.04, dtype=np.float32)
-    if label == 0:  # 正常访问：成功登录、已登记设备、常用地点
+    if label == 0:  # Normal access: successful login, registered device, usual location
         p[[0, 1, 2, 4, 8]] = [0.98, 0.96, 0.92, 0.90, 0.94]
         p[[3, 5, 6, 7, 10, 11]] = [0.02, 0.02, 0.01, 0.01, 0.02, 0.01]
         p[9] = 0.06
-    elif label == 1:  # 凭证异常：失败次数、账号锁定、策略拦截主导
+    elif label == 1:  # Credential anomaly: failed attempts, account lock, and policy block dominate
         p[[6, 7, 11]] = [0.96, 0.94, 0.92]
         p[[0, 1, 8]] = [0.35, 0.08, 0.01]
         p[[2, 4]] = [0.48, 0.44]
         p[[3, 5, 9, 10]] = [0.08, 0.08, 0.03, 0.02]
-    elif label == 2:  # 设备或地点异常：新设备、异常地点，但仍可能认证通过
+    elif label == 2:  # Device or location anomaly: new device and anomalous location, possibly authenticated
         p[[3, 5, 0, 1, 8]] = [0.94, 0.92, 0.92, 0.88, 0.78]
         p[[2, 4, 6, 7, 9, 10, 11]] = [0.02, 0.02, 0.04, 0.02, 0.03, 0.02, 0.03]
-    else:  # 策略拦截或高权限风险：管理员账号和管理员操作主导
+    else:  # Policy block or privilege risk: administrator account and operation dominate
         p[[9, 10, 11]] = [0.96, 0.90, 0.82]
         p[[0, 1]] = [0.62, 0.56]
         p[[6, 7, 8]] = [0.04, 0.03, 0.01]
@@ -229,9 +229,9 @@ def main():
     with open(out_dir / "metadata.json", "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-    print(f"[saved] synthetic dataset -> {out_dir}")
+    pass
     for split, payload in splits.items():
-        print(f"{split}: x={tuple(payload['x'].shape)} c={tuple(payload['c'].shape)} y={tuple(payload['y'].shape)}")
+        pass
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ if PROJECT_ROOT not in sys.path:
 import json
 import argparse
 import subprocess
+import hashlib
 from typing import Dict, Any, List, Optional, Tuple
 
 import torch
@@ -17,6 +18,15 @@ from models.crf import ReCBM
 from configs import get_configs
 from data import get_datamodules
 from metrics import compute_concept_metric, compute_task_metric
+
+
+def mask_fingerprint(mask: torch.Tensor) -> str:
+    """Stable fingerprint used to verify paired corruption masks."""
+    mask_cpu = mask.detach().to(device="cpu", dtype=torch.uint8).contiguous()
+    digest = hashlib.sha256()
+    digest.update(str(tuple(mask_cpu.shape)).encode("utf-8"))
+    digest.update(mask_cpu.numpy().tobytes())
+    return digest.hexdigest()
 
 
 # =============================================================================
@@ -109,11 +119,9 @@ def build_model_and_datamodule(configs, ckpt_path: str, split: str = "test"):
     ckpt = torch.load(ckpt_path, map_location="cpu")
     state_dict = ckpt["state_dict"] if "state_dict" in ckpt else ckpt
     missing, unexpected = model.load_state_dict(state_dict, strict=False)
-    print(f"[load_state_dict] missing={len(missing)}, unexpected={len(unexpected)}")
+    pass
     if len(missing) > 0:
-        print(
-            "[warning] Missing keys exist. Verify the checkpoint/model version before reporting."
-        )
+        pass
 
     datamodule = get_datamodules(configs)
     if split in ["val", "validation"]:
@@ -153,7 +161,7 @@ def save_json(obj: Dict[str, Any], save_path: str):
         os.makedirs(save_dir, exist_ok=True)
     with open(save_path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False)
-    print(f"[saved] {save_path}")
+    pass
 
 
 def save_table_tsv(summary: Dict[str, Any], ordered_keys: List[str], json_save_path: str):
@@ -165,7 +173,7 @@ def save_table_tsv(summary: Dict[str, Any], ordered_keys: List[str], json_save_p
     with open(tsv_path, "w", encoding="utf-8") as f:
         f.write("\t".join(ordered_keys) + "\n")
         f.write("\t".join(values) + "\n")
-    print(f"[saved] {tsv_path}")
+    pass
 
 
 def run_quiet_subprocess(cmd: List[str]):
@@ -178,7 +186,7 @@ def run_quiet_subprocess(cmd: List[str]):
     )
     if result.returncode != 0:
         if result.stdout:
-            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+            pass
         raise subprocess.CalledProcessError(result.returncode, cmd)
 
 
@@ -261,6 +269,7 @@ def build_uncertainty_for_corruption(
     u_base: torch.Tensor,
     mask: torch.Tensor,
     changed_value: float = 0.95,
+    changed_mode: str = "set",
     unchanged_mode: str = "keep",
     unchanged_value: float = 0.0,
 ):
@@ -273,7 +282,12 @@ def build_uncertainty_for_corruption(
     else:
         raise ValueError(f"Unknown unchanged_mode={unchanged_mode}")
 
-    u_new[mask] = float(changed_value)
+    if changed_mode == "set":
+        u_new[mask] = float(changed_value)
+    elif changed_mode == "keep":
+        u_new[mask] = u_base[mask]
+    else:
+        raise ValueError(f"Unknown changed_mode={changed_mode}")
     return u_new.clamp(0.0, 1.0)
 
 
@@ -727,24 +741,22 @@ def print_key_metrics(summary: Dict[str, Any], experiment: str = "eval"):
     mode = "missing" if is_missing else "corrupted"
 
     def show(keys, title, width=50):
-        print(f"\n[{title}]")
+        pass
         for k in keys:
             if k in summary:
                 v = summary[k]
                 if isinstance(v, float):
-                    print(f"{k:<{width}} : {v:.6f}")
+                    pass
                 else:
-                    print(f"{k:<{width}} : {v}")
+                    pass
 
-    print("\n" + "=" * 70)
-    print(f"[{experiment}] Key Metrics")
-    print("=" * 70)
+    pass
 
     show([
         "raw_flip_ratio_actual",
         "raw_missing_ratio_actual",
     ], "Corruption / missing ratio")
-    print("=" * 70 + "\n")
+    pass
     
     show([
         "y_raw_h1_acc",
@@ -754,7 +766,7 @@ def print_key_metrics(summary: Dict[str, Any], experiment: str = "eval"):
         "y_raw_refined_h2_acc",
         "y_raw_refined_h2_f1",
     ], "Task recovery")
-    print("=" * 70 + "\n")
+    pass
     
     show([
         "c_raw_acc",
@@ -776,7 +788,7 @@ def print_key_metrics(summary: Dict[str, Any], experiment: str = "eval"):
         f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_wrong_to_correct_rate",
         f"masked_c_raw_{mode}_to_c_raw_{mode}_refined_correct_to_wrong_rate",
     ], "Concept recovery")
-    print("=" * 70 + "\n")
+    pass
     
     show([
         f"c_raw_{mode}_imp_violation",
@@ -789,4 +801,4 @@ def print_key_metrics(summary: Dict[str, Any], experiment: str = "eval"):
         f"c_raw_{mode}_refined_co_violation",
     ], "Relation violation")
 
-    print("=" * 70 + "\n")
+    pass

@@ -1,10 +1,9 @@
 import torch
-import wandb
 import torchvision
 import pytorch_lightning as pl
 
 from pathlib import Path
-from pytorch_lightning.loggers import CSVLogger, WandbLogger
+from pytorch_lightning.loggers import CSVLogger
 
 
 def setup_logger(cfgs):
@@ -12,15 +11,9 @@ def setup_logger(cfgs):
 
     Path(cfgs.log.save_dir).mkdir(parents=True, exist_ok=True)
 
-    if cfgs.log.logger == "wandb":
-        logger = WandbLogger(
-            cfgs.exp_name,
-            cfgs.log.save_dir,
-            project=cfgs.project_name,
-            config=cfgs,
-            settings=wandb.Settings(code_dir="."),
-        )
-    elif cfgs.log.logger == "csv":
+    # The anonymous submission archive uses local CSV logging so reproduction
+    # does not require an account, network connection, or external service.
+    if cfgs.log.logger == "csv":
         logger = CSVLogger(save_dir=cfgs.log.save_dir, name=cfgs.exp_name)
     else:
         logger = False
