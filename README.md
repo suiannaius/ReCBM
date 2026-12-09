@@ -1,6 +1,6 @@
 # ReCBM
 
-Implementation of **ReCBM: Uncertainty-Gated Relational Reasoning for Concept Bottleneck Models**. ReCBM uses concept uncertainty and learned co-occurrence, implication, and exclusion relations to refine concept predictions before classification.
+Implementation of **ReCBM: Uncertainty-Gated Relational Reasoning for Concept Bottleneck Models** (AAAI 2027). ReCBM uses concept uncertainty and learned co-occurrence, implication, and exclusion relations to refine concept predictions before classification.
 
 ## Install
 
